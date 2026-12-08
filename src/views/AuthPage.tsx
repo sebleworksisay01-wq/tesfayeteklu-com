@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Shield, Key, Eye, EyeOff, Lock, Mail, ArrowLeft, 
-  AlertCircle, CheckCircle2, RefreshCw, ArrowRight, Sparkles, UserPlus, 
-  Send, User as UserIcon, Check, Clock
+import {
+  Shield, Key, Eye, EyeOff, Lock, Mail, ArrowLeft,
+  AlertCircle, CheckCircle2, RefreshCw, UserPlus,
+  Send, User as UserIcon, Phone, Inbox, Check, ArrowRight,
 } from 'lucide-react';
 import { GlobalSiteIdentity } from '../types/cms';
 import {
@@ -10,8 +10,9 @@ import {
   registerUserWithFirebase,
   sendUserPasswordReset,
   resendVerificationEmail,
+  checkVerificationAndSignIn,
   handleEmailVerificationCode,
-  AUTHORIZED_ADMIN_EMAIL,
+  validateStrongPassword,
   UnverifiedEmailError,
 } from '../services/api';
 import { UserProfile } from '../types';
@@ -21,6 +22,8 @@ interface AuthPageProps {
   identity?: GlobalSiteIdentity;
   onLoginSuccess: (profile: UserProfile | null, isAdmin: boolean) => void;
   onReturnToSite: () => void;
+  onOpenCustomPage?: (slug: string) => void;
+  onSwitchRouteMode?: (mode: 'login' | 'register') => void;
   verificationCode?: string | null;
 }
 
@@ -29,9 +32,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   identity,
   onLoginSuccess,
   onReturnToSite,
+  onOpenCustomPage,
+  onSwitchRouteMode,
   verificationCode,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  const [mode, setMode] = useState<'login' | 'register' | 'verify-required'>(initialMode);
+
+  // Sync mode when route changes externally (/login vs /register)
+  useEffect(() => {
+    if (mode !== 'verify-required') {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
 
   // Login form state
   const [loginEmail, setLoginEmail] = useState('');
@@ -41,21 +53,28 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  // Unverified email handling
-  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  // Verification-required & unverified handling state (kept in memory only)
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [pendingPassword, setPendingPassword] = useState<string>('');
   const [resendCooldown, setResendCooldown] = useState<number>(0);
   const [resendLoading, setResendLoading] = useState(false);
-  const [resendStatus, setResendStatus] = useState<string | null>(null);
+  const [checkStatusLoading, setCheckStatusLoading] = useState(false);
+  const [verificationFeedback, setVerificationFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
 
   // Registration form state
   const [regFullName, setRegFullName] = useState('');
   const [regEmail, setRegEmail] = useState('');
+  const [regPhone, setRegPhone] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [agreeTerms, setAgreeTerms] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [regLoading, setRegLoading] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
-  const [regSuccessMessage, setRegSuccessMessage] = useState<string | null>(null);
 
   // Forgot password modal
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -95,9 +114,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     const searchParams = new URLSearchParams(window.location.search);
     const code = verificationCode || searchParams.get('oobCode');
     const action = searchParams.get('mode');
+    const verifiedFlag = searchParams.get('verified');
 
     if (code && (action === 'verifyEmail' || !action)) {
       handleVerifyAction(code);
+    } else if (verifiedFlag === 'true') {
+      setVerificationResult({
+        success: true,
+        message: 'Email verification link completed. Please sign in below to access your User Dashboard.',
+      });
     }
   }, [verificationCode]);
 
@@ -108,11 +133,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       const res = await handleEmailVerificationCode(code);
       setVerificationResult({
         success: true,
-        message: res.message || 'Your email address has been verified successfully! You can now log in.',
+        message: res.message || 'Your email address has been verified successfully! You can now sign in.',
       });
       setMode('login');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Your request to verify your email has expired or the link has already been used.';
+      const msg = err instanceof Error ? err.message : 'Your verification link has expired or has already been used.';
       setVerificationResult({
         success: false,
         message: msg,
@@ -122,8 +147,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
-  const validateEmail = (val: string) => {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
+  const validateEmail = (val: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
+
+  const switchMode = (nextMode: 'login' | 'register') => {
+    setMode(nextMode);
+    setLoginError(null);
+    setRegError(null);
+    setVerificationFeedback(null);
+    onSwitchRouteMode?.(nextMode);
   };
 
   // ---------------------------------------------------------------------------
@@ -132,8 +163,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
-    setUnverifiedEmail(null);
-    setResendStatus(null);
+    setVerificationFeedback(null);
 
     const cleanEmail = loginEmail.trim().toLowerCase();
     if (!cleanEmail || !validateEmail(cleanEmail)) {
@@ -148,17 +178,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setLoginLoading(true);
 
     try {
-      const authResult = await loginWithFirebase(cleanEmail, loginPassword);
+      const authResult = await loginWithFirebase(cleanEmail, loginPassword, rememberMe);
       onLoginSuccess(authResult.profile, authResult.isAdmin);
     } catch (err: unknown) {
       if (err instanceof UnverifiedEmailError) {
-        setUnverifiedEmail(cleanEmail);
-        setLoginError('Your email address has not been verified. Please check your inbox and verify your email before logging in.');
+        setPendingEmail(cleanEmail);
+        setPendingPassword(loginPassword);
+        setLoginError('Your email address is not verified. Please verify your email before logging in.');
       } else {
         const msg = err instanceof Error ? err.message : 'Invalid email or password.';
-        if (msg.toLowerCase().includes('verification required') || msg.toLowerCase().includes('unverified')) {
-          setUnverifiedEmail(cleanEmail);
-          setLoginError('Your email address has not been verified. Please check your inbox and verify your email before logging in.');
+        if (msg.toLowerCase().includes('not verified') || msg.toLowerCase().includes('unverified')) {
+          setPendingEmail(cleanEmail);
+          setPendingPassword(loginPassword);
+          setLoginError('Your email address is not verified. Please verify your email before logging in.');
         } else {
           setLoginError(msg);
         }
@@ -173,24 +205,64 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   // ---------------------------------------------------------------------------
   const handleResendVerification = async () => {
     if (resendCooldown > 0) return;
-    const targetEmail = unverifiedEmail || loginEmail.trim().toLowerCase() || regEmail.trim().toLowerCase();
+    const targetEmail = pendingEmail || loginEmail.trim().toLowerCase() || regEmail.trim().toLowerCase();
+    const targetPassword = pendingPassword || loginPassword || regPassword;
+
     if (!targetEmail || !validateEmail(targetEmail)) {
-      setResendStatus('Please enter your email address to receive verification.');
+      setVerificationFeedback({
+        type: 'error',
+        text: 'Please enter a valid email address first.',
+      });
       return;
     }
 
     setResendLoading(true);
-    setResendStatus(null);
+    setVerificationFeedback(null);
 
     try {
-      const res = await resendVerificationEmail(targetEmail, loginPassword || regPassword);
-      setResendStatus(res.message);
-      // Initiate 60-second cooldown
-      setResendCooldown(60);
+      const res = await resendVerificationEmail(targetEmail, targetPassword);
+      if (res.alreadyVerified) {
+        setVerificationFeedback({ type: 'success', text: res.message });
+      } else {
+        setVerificationFeedback({ type: 'success', text: res.message });
+        setResendCooldown(60);
+      }
     } catch (err: unknown) {
-      setResendStatus(err instanceof Error ? err.message : 'Failed to resend verification link.');
+      setVerificationFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to resend verification email.',
+      });
     } finally {
       setResendLoading(false);
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Check Verification Status Button Handler
+  // ---------------------------------------------------------------------------
+  const handleCheckVerificationStatus = async () => {
+    const targetEmail = pendingEmail || loginEmail.trim().toLowerCase();
+    const targetPassword = pendingPassword || loginPassword;
+    if (!targetEmail) return;
+
+    setCheckStatusLoading(true);
+    setVerificationFeedback(null);
+
+    try {
+      const result = await checkVerificationAndSignIn(targetEmail, targetPassword, rememberMe);
+      if (result.verified && result.authResult) {
+        setVerificationFeedback({ type: 'success', text: result.message });
+        onLoginSuccess(result.authResult.profile, result.authResult.isAdmin);
+      } else {
+        setVerificationFeedback({ type: 'info', text: result.message });
+      }
+    } catch (err: unknown) {
+      setVerificationFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not check verification status right now.',
+      });
+    } finally {
+      setCheckStatusLoading(false);
     }
   };
 
@@ -200,13 +272,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
-    setRegSuccessMessage(null);
+    setVerificationFeedback(null);
 
     const cleanName = regFullName.trim();
     const cleanEmail = regEmail.trim().toLowerCase();
+    const cleanPhone = regPhone.trim();
 
-    if (!cleanName) {
-      setRegError('Please provide your full name.');
+    if (!cleanName || cleanName.length < 2) {
+      setRegError('Please provide your full name (at least 2 characters).');
       return;
     }
 
@@ -215,8 +288,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       return;
     }
 
-    if (regPassword.length < 8) {
-      setRegError('Password must contain at least 8 characters with letters and numbers.');
+    if (!cleanPhone || cleanPhone.replace(/[^\d]/g, '').length < 7) {
+      setRegError('Please enter a valid phone number.');
+      return;
+    }
+
+    const pwdCheck = validateStrongPassword(regPassword);
+    if (!pwdCheck.valid) {
+      setRegError(`Please meet all password requirements: ${pwdCheck.errors.join(', ')}.`);
       return;
     }
 
@@ -225,19 +304,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       return;
     }
 
+    if (!agreeTerms) {
+      setRegError('You must agree to the Terms and Conditions and Privacy Policy to register.');
+      return;
+    }
+
     setRegLoading(true);
 
     try {
-      const res = await registerUserWithFirebase(cleanName, cleanEmail, regPassword);
-      setRegSuccessMessage(res.message);
-      setUnverifiedEmail(cleanEmail);
+      const res = await registerUserWithFirebase(cleanName, cleanEmail, cleanPhone, regPassword);
+      setPendingEmail(cleanEmail);
+      setPendingPassword(regPassword);
       setLoginEmail(cleanEmail);
-      setLoginPassword(regPassword);
+      setVerificationFeedback({
+        type: 'success',
+        text: res.message,
+      });
       setResendCooldown(60);
-      // Auto-switch to login tab after 3 seconds
-      setTimeout(() => {
-        setMode('login');
-      }, 4000);
+      setMode('verify-required');
     } catch (err: unknown) {
       setRegError(err instanceof Error ? err.message : 'Registration failed. Please try again.');
     } finally {
@@ -275,193 +359,271 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const companyName = identity?.companyName || 'TesfayeTech';
   const logoText = identity?.logoText || 'TesfayeTech';
 
-  // Password strength calculation for registration
-  const getPasswordStrength = (pwd: string) => {
-    if (!pwd) return { score: 0, label: 'Empty', color: 'bg-slate-700' };
-    let score = 0;
-    if (pwd.length >= 8) score += 1;
-    if (pwd.length >= 12) score += 1;
-    if (/[A-Z]/.test(pwd)) score += 1;
-    if (/[0-9]/.test(pwd)) score += 1;
-    if (/[^A-Za-z0-9]/.test(pwd)) score += 1;
-
-    if (score <= 2) return { score: 1, label: 'Weak', color: 'bg-red-500' };
-    if (score <= 3) return { score: 2, label: 'Fair', color: 'bg-amber-500' };
-    if (score <= 4) return { score: 3, label: 'Good', color: 'bg-blue-500' };
-    return { score: 4, label: 'Strong', color: 'bg-emerald-500' };
-  };
-
-  const strength = getPasswordStrength(regPassword);
+  const pwdValidation = validateStrongPassword(regPassword);
+  const strengthScore = Object.values(pwdValidation.checks).filter(Boolean).length;
+  const strengthMeta =
+    strengthScore <= 1
+      ? { label: 'Weak', color: 'bg-red-500' }
+      : strengthScore === 2
+      ? { label: 'Fair', color: 'bg-amber-500' }
+      : strengthScore === 3
+      ? { label: 'Good', color: 'bg-blue-500' }
+      : { label: 'Strong', color: 'bg-emerald-500' };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex flex-col justify-between relative overflow-hidden text-slate-100 selection:bg-blue-600 selection:text-white">
-      {/* Background Decorative Tech Aesthetic */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_80%_80%_at_50%_-20%,rgba(59,130,246,0.18),rgba(255,255,255,0))] pointer-events-none" />
-      <div 
-        className="absolute inset-0 opacity-[0.03] pointer-events-none" 
-        style={{
-          backgroundImage: 'radial-gradient(#3b82f6 1px, transparent 1px)',
-          backgroundSize: '24px 24px',
-        }}
-      />
-      <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
-
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-between text-slate-900 selection:bg-blue-600 selection:text-white">
       {/* Top Header Bar */}
-      <header className="relative z-10 w-full px-6 py-5 flex items-center justify-between max-w-7xl mx-auto">
-        <button
-          onClick={onReturnToSite}
-          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-400 hover:text-white transition-colors group cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
-          <span>Return to Public Website</span>
-        </button>
+      <header className="w-full px-4 sm:px-6 py-4 bg-white border-b border-slate-200">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={onReturnToSite}
+            className="flex items-center gap-2 text-left focus:outline-none cursor-pointer"
+          >
+            {identity?.logoUrl ? (
+              <img
+                src={identity.logoUrl}
+                alt={companyName}
+                referrerPolicy="no-referrer"
+                className="h-8 w-auto object-contain"
+              />
+            ) : (
+              <span className="text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap">
+                {logoText.includes('Tech') ? (
+                  <>
+                    {logoText.replace('Tech', '')}
+                    <span className="text-blue-600">Tech</span>
+                  </>
+                ) : (
+                  logoText
+                )}
+              </span>
+            )}
+          </button>
 
+          <button
+            type="button"
+            onClick={onReturnToSite}
+            className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-600 hover:text-blue-600 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Website</span>
+          </button>
+        </div>
       </header>
 
       {/* Main Form Container */}
-      <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 my-auto">
-        <div className="w-full max-w-[460px]">
+      <main className="flex-1 flex items-center justify-center p-4 sm:p-6 my-auto">
+        <div className="w-full max-w-[480px]">
 
-          {/* In-App Verification Banner / Feedback Modal */}
+          {/* In-App Verification Code Banner */}
           {verifyingCode && (
-            <div className="mb-4 p-4 rounded-2xl bg-blue-950/70 border border-blue-800 text-blue-200 text-xs flex items-center gap-3 animate-in fade-in">
-              <RefreshCw className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+            <div className="mb-4 p-4 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-xs flex items-center gap-3">
+              <RefreshCw className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
               <span>Verifying your email verification link with Firebase...</span>
             </div>
           )}
 
           {verificationResult && (
-            <div className={`mb-4 p-4 rounded-2xl border text-xs flex items-start gap-3 animate-in fade-in ${
-              verificationResult.success 
-                ? 'bg-emerald-950/70 border-emerald-800 text-emerald-200' 
-                : 'bg-amber-950/70 border-amber-800 text-amber-200'
-            }`}>
+            <div
+              className={`mb-4 p-4 rounded-2xl border text-xs flex items-start gap-3 ${
+                verificationResult.success
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
               {verificationResult.success ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
               ) : (
-                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               )}
-              <div className="space-y-2 flex-1">
+              <div className="space-y-1.5 flex-1">
                 <div className="font-semibold">{verificationResult.message}</div>
-                {!verificationResult.success && (
-                  <div className="pt-1">
-                    <p className="text-2xs text-amber-300">
-                      Need a new verification link? Enter your email and click Resend below:
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleResendVerification}
-                      disabled={resendCooldown > 0 || resendLoading}
-                      className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600/30 hover:bg-amber-600/50 text-amber-100 rounded-lg text-2xs font-semibold cursor-pointer transition"
-                    >
-                      <Send className="w-3 h-3" />
-                      <span>{resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Verification Email'}</span>
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           )}
 
           {/* Card Wrapper */}
-          <div className="bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl shadow-2xl overflow-hidden ring-1 ring-white/10 transition-all">
-            
-            {/* Card Header & Branding */}
-            <div className="p-8 pb-5 text-center border-b border-slate-800/80 bg-gradient-to-b from-slate-900 via-slate-900 to-slate-900/60">
-              
-              <div className="flex justify-center mb-4">
-                {identity?.logoUrl ? (
-                  <img
-                    src={identity.logoUrl}
-                    alt={companyName}
-                    className="h-10 w-auto object-contain"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 border border-blue-400/30">
-                    <Shield className="w-6 h-6" />
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-sm overflow-hidden">
+
+            {/* ================================================================= */}
+            {/* VERIFICATION REQUIRED SCREEN                                      */}
+            {/* ================================================================= */}
+            {mode === 'verify-required' && (
+              <div className="p-6 sm:p-8 space-y-6">
+                <div className="text-center space-y-3">
+                  <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center mx-auto">
+                    <Inbox className="w-7 h-7" />
+                  </div>
+                  <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                    Verify Your Email Address
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    We sent a verification link to{' '}
+                    <strong className="text-slate-900">{pendingEmail || regEmail}</strong>.
+                    You must verify your email address before signing in to your User Dashboard.
+                  </p>
+                </div>
+
+                {verificationFeedback && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                      verificationFeedback.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : verificationFeedback.type === 'error'
+                        ? 'bg-red-50 border-red-200 text-red-800'
+                        : 'bg-blue-50 border-blue-200 text-blue-800'
+                    }`}
+                  >
+                    {verificationFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span className="flex-1 leading-relaxed">{verificationFeedback.text}</span>
                   </div>
                 )}
+
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs text-slate-600">
+                  <div className="font-bold text-slate-900">Next steps to activate your account:</div>
+                  <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                    <li>Open your email inbox for <strong>{pendingEmail || regEmail}</strong>.</li>
+                    <li>Check your <strong>Spam or Junk folder</strong> if you do not see the message within a minute.</li>
+                    <li>Click the verification link in the email.</li>
+                    <li>Return here and click <strong>Check Verification Status</strong> below.</li>
+                  </ol>
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={handleCheckVerificationStatus}
+                    disabled={checkStatusLoading}
+                    className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {checkStatusLoading ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Checking Verification Status...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Check Verification Status</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={resendCooldown > 0 || resendLoading}
+                    className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {resendLoading ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4 text-blue-600" />
+                    )}
+                    <span>
+                      {resendCooldown > 0
+                        ? `Resend Verification Email (${resendCooldown}s)`
+                        : 'Resend Verification Email'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 text-center">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="text-xs font-semibold text-blue-600 hover:text-blue-700 underline cursor-pointer"
+                  >
+                    Return to Sign In
+                  </button>
+                </div>
               </div>
+            )}
 
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-2xs font-semibold uppercase tracking-wider mb-2">
-                <Sparkles className="w-3 h-3" />
-                <span>{logoText} Portal</span>
+            {/* ================================================================= */}
+            {/* HEADER + MODE TABS (LOGIN / REGISTER)                             */}
+            {/* ================================================================= */}
+            {mode !== 'verify-required' && (
+              <div className="p-6 sm:p-8 pb-5 text-center border-b border-slate-100 bg-slate-50/60">
+                <div className="w-12 h-12 rounded-2xl bg-blue-600 flex items-center justify-center text-white shadow-sm mx-auto mb-3">
+                  <Shield className="w-6 h-6" />
+                </div>
+
+                <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+                  {mode === 'login' ? 'Sign In to Your Account' : 'Create Your Account'}
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 mt-1 leading-relaxed">
+                  {mode === 'login'
+                    ? 'Access your verified TesfayeTech User Dashboard and profile.'
+                    : 'Register a verified account to access your TesfayeTech client dashboard.'}
+                </p>
+
+                {/* Mode Toggle Tabs */}
+                <div className="mt-5 grid grid-cols-2 p-1 bg-slate-200/70 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      mode === 'login'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      mode === 'register'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Register
+                  </button>
+                </div>
               </div>
-
-              <h1 className="text-2xl font-bold tracking-tight text-white">
-                {mode === 'login' ? 'Sign In to Account' : 'Create New Account'}
-              </h1>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                {mode === 'login' 
-                  ? 'Access your projects, client dashboard, and administration tools.'
-                  : 'Enter your credentials to create your user account.'}
-              </p>
-
-              {/* Mode Toggle Tabs */}
-              <div className="mt-5 grid grid-cols-2 p-1 bg-slate-950/80 rounded-xl border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setLoginError(null);
-                    setRegError(null);
-                  }}
-                  className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                    mode === 'login'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setLoginError(null);
-                    setRegError(null);
-                  }}
-                  className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                    mode === 'register'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Register
-                </button>
-              </div>
-
-            </div>
+            )}
 
             {/* ================================================================= */}
             {/* LOGIN TAB FORM                                                    */}
             {/* ================================================================= */}
             {mode === 'login' && (
-              <div className="p-6 sm:p-8 space-y-4.5">
-                
-                {/* Unverified Email Alert Notice */}
+              <div className="p-6 sm:p-8 space-y-5">
                 {loginError && (
-                  <div className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 animate-in fade-in ${
-                    unverifiedEmail 
-                      ? 'bg-amber-950/60 border-amber-800/80 text-amber-200' 
-                      : 'bg-red-950/50 border-red-800/60 text-red-200'
-                  }`}>
-                    <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${unverifiedEmail ? 'text-amber-400' : 'text-red-400'}`} />
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                      pendingEmail
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <AlertCircle
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        pendingEmail ? 'text-amber-600' : 'text-red-600'
+                      }`}
+                    />
                     <div className="flex-1 leading-normal space-y-2">
-                      <div>{loginError}</div>
-                      
-                      {unverifiedEmail && (
-                        <div className="pt-1.5 border-t border-amber-800/50 space-y-2">
-                          <p className="text-2xs text-amber-300">
-                            A verification link was sent to <strong className="text-white">{unverifiedEmail}</strong>.
+                      <div className="font-semibold">{loginError}</div>
+
+                      {pendingEmail && (
+                        <div className="pt-2 border-t border-amber-200/70 space-y-2">
+                          <p className="text-2xs text-amber-800">
+                            Check your inbox and spam folder for the verification email sent to{' '}
+                            <strong>{pendingEmail}</strong>.
                           </p>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={handleResendVerification}
                               disabled={resendCooldown > 0 || resendLoading}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-2xs font-semibold rounded-lg transition cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:text-slate-600 text-white text-2xs font-semibold rounded-lg transition cursor-pointer"
                             >
                               {resendLoading ? (
                                 <RefreshCw className="w-3 h-3 animate-spin" />
@@ -469,22 +631,32 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 <Send className="w-3 h-3" />
                               )}
                               <span>
-                                {resendCooldown > 0 ? `Resend (${resendCooldown}s)` : 'Resend Verification Email'}
+                                {resendCooldown > 0
+                                  ? `Resend (${resendCooldown}s)`
+                                  : 'Resend Verification Email'}
                               </span>
                             </button>
+
                             <button
                               type="button"
-                              onClick={() => {
-                                setUnverifiedEmail(null);
-                                setLoginError(null);
-                              }}
-                              className="text-2xs text-slate-400 hover:text-white underline cursor-pointer"
+                              onClick={() => setMode('verify-required')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-2xs font-semibold rounded-lg transition cursor-pointer"
                             >
-                              Dismiss
+                              <span>Verification Help</span>
+                              <ArrowRight className="w-3 h-3" />
                             </button>
                           </div>
-                          {resendStatus && (
-                            <p className="text-2xs text-emerald-300 font-medium">{resendStatus}</p>
+
+                          {verificationFeedback && (
+                            <p
+                              className={`text-2xs font-medium ${
+                                verificationFeedback.type === 'error'
+                                  ? 'text-red-700'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {verificationFeedback.text}
+                            </p>
                           )}
                         </div>
                       )}
@@ -493,10 +665,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 )}
 
                 <form onSubmit={handleLoginSubmit} className="space-y-4">
-                  
                   {/* Email Field */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-300">
+                    <label className="block text-xs font-semibold text-slate-700">
                       Email Address
                     </label>
                     <div className="relative">
@@ -511,17 +682,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         onChange={(e) => {
                           setLoginEmail(e.target.value);
                           if (loginError) setLoginError(null);
+                          if (pendingEmail) setPendingEmail(null);
                         }}
                         placeholder="you@domain.com"
-                        className="w-full pl-10 pr-4 py-2.5 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
                     </div>
                   </div>
 
-                  {/* Password Field with Show/Hide */}
+                  {/* Password Field */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="block text-xs font-semibold text-slate-300">
+                      <label className="block text-xs font-semibold text-slate-700">
                         Password
                       </label>
                       <button
@@ -532,7 +704,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           setForgotError(null);
                           setForgotSuccess(null);
                         }}
-                        className="text-2xs font-semibold text-blue-400 hover:text-blue-300 transition-colors cursor-pointer"
+                        className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors cursor-pointer"
                       >
                         Forgot Password?
                       </button>
@@ -550,14 +722,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           setLoginPassword(e.target.value);
                           if (loginError) setLoginError(null);
                         }}
-                        placeholder="••••••••••••"
-                        className="w-full pl-10 pr-11 py-2.5 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        placeholder="Enter your password"
+                        className="w-full pl-10 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
                       <button
                         type="button"
                         onClick={() => setShowLoginPassword(!showLoginPassword)}
                         aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
                       >
                         {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
@@ -566,27 +738,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                   {/* Remember Me */}
                   <div className="flex items-center justify-between pt-1">
-                    <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer select-none">
+                    <label className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={rememberMe}
                         onChange={(e) => setRememberMe(e.target.checked)}
-                        className="w-4 h-4 rounded border-slate-700 bg-slate-950 text-blue-600 focus:ring-blue-500/30 focus:ring-offset-0 transition"
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30 transition"
                       />
-                      <span>Remember me on this browser</span>
+                      <span>Remember me</span>
                     </label>
                   </div>
 
-                  {/* Submit Button */}
+                  {/* Sign In Button */}
                   <button
                     type="submit"
                     disabled={loginLoading}
-                    className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 text-white text-xs font-semibold rounded-xl shadow-lg shadow-blue-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
+                    className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
                   >
                     {loginLoading ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin" />
-                        <span>Verifying Credentials...</span>
+                        <span>Signing In...</span>
                       </>
                     ) : (
                       <>
@@ -596,23 +768,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     )}
                   </button>
 
-                  {/* Bottom Switcher */}
-                  <div className="pt-3 text-center text-xs text-slate-400">
-                    Don't have an account?{' '}
+                  {/* Link to Registration Page */}
+                  <div className="pt-3 text-center text-xs text-slate-600 border-t border-slate-100">
+                    Don&apos;t have an account?{' '}
                     <button
                       type="button"
-                      onClick={() => {
-                        setMode('register');
-                        setLoginError(null);
-                      }}
-                      className="text-blue-400 hover:text-blue-300 font-semibold underline cursor-pointer ml-1"
+                      onClick={() => switchMode('register')}
+                      className="text-blue-600 hover:text-blue-700 font-semibold underline cursor-pointer ml-1"
                     >
-                      Register Now
+                      Register for an Account
                     </button>
                   </div>
-
                 </form>
-
               </div>
             )}
 
@@ -620,42 +787,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             {/* REGISTER TAB FORM                                                 */}
             {/* ================================================================= */}
             {mode === 'register' && (
-              <div className="p-6 sm:p-8 space-y-4.5">
-                
+              <div className="p-6 sm:p-8 space-y-5">
                 {regError && (
-                  <div className="p-3.5 bg-red-950/50 border border-red-800/60 text-red-200 text-xs rounded-xl flex items-start gap-2.5 animate-in fade-in duration-200">
-                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <div className="p-3.5 bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                     <span>{regError}</span>
                   </div>
                 )}
 
-                {regSuccessMessage && (
-                  <div className="p-4 bg-emerald-950/60 border border-emerald-800 text-emerald-200 text-xs rounded-xl space-y-2 animate-in fade-in duration-200">
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <div className="font-semibold leading-relaxed">{regSuccessMessage}</div>
-                    </div>
-                    <div className="pt-2 border-t border-emerald-800/50 flex items-center justify-between">
-                      <span className="text-2xs text-emerald-300">
-                        Check your inbox and click the verification link.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleResendVerification}
-                        disabled={resendCooldown > 0}
-                        className="text-2xs underline font-semibold text-white hover:text-emerald-100 cursor-pointer"
-                      >
-                        {resendCooldown > 0 ? `Resend (${resendCooldown}s)` : 'Resend link'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
-                  
+                <form onSubmit={handleRegisterSubmit} className="space-y-4">
                   {/* Full Name */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-300">
+                    <label className="block text-xs font-semibold text-slate-700">
                       Full Name
                     </label>
                     <div className="relative">
@@ -665,17 +808,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       <input
                         type="text"
                         required
+                        autoComplete="name"
                         value={regFullName}
                         onChange={(e) => setRegFullName(e.target.value)}
                         placeholder="Abebe Kebede"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
                     </div>
                   </div>
 
                   {/* Email Address */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-300">
+                    <label className="block text-xs font-semibold text-slate-700">
                       Email Address
                     </label>
                     <div className="relative">
@@ -689,15 +833,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         value={regEmail}
                         onChange={(e) => setRegEmail(e.target.value)}
                         placeholder="you@domain.com"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Phone Number */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Phone Number
+                    </label>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <Phone className="w-4 h-4" />
+                      </div>
+                      <input
+                        type="tel"
+                        required
+                        autoComplete="tel"
+                        value={regPhone}
+                        onChange={(e) => setRegPhone(e.target.value)}
+                        placeholder="+251 911 234 567"
+                        className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
                     </div>
                   </div>
 
                   {/* Password Field */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-300">
-                      Password (min. 8 characters)
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Password
                     </label>
                     <div className="relative">
                       <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -707,32 +872,50 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         type={showRegPassword ? 'text' : 'password'}
                         required
                         minLength={8}
+                        autoComplete="new-password"
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full pl-10 pr-11 py-2 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        placeholder="Create a strong password"
+                        className="w-full pl-10 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
                       <button
                         type="button"
                         onClick={() => setShowRegPassword(!showRegPassword)}
-                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                        aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
                       >
                         {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
 
-                    {/* Password Strength Indicator */}
+                    {/* Password Strength & Requirements Checklist */}
                     {regPassword && (
-                      <div className="pt-1 space-y-1">
-                        <div className="h-1 w-full bg-slate-800 rounded-full overflow-hidden flex gap-1">
-                          <div className={`h-full flex-1 ${strength.score >= 1 ? strength.color : 'bg-slate-800'}`} />
-                          <div className={`h-full flex-1 ${strength.score >= 2 ? strength.color : 'bg-slate-800'}`} />
-                          <div className={`h-full flex-1 ${strength.score >= 3 ? strength.color : 'bg-slate-800'}`} />
-                          <div className={`h-full flex-1 ${strength.score >= 4 ? strength.color : 'bg-slate-800'}`} />
+                      <div className="pt-1.5 space-y-2">
+                        <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden flex gap-1">
+                          <div className={`h-full flex-1 ${strengthScore >= 1 ? strengthMeta.color : 'bg-slate-200'}`} />
+                          <div className={`h-full flex-1 ${strengthScore >= 2 ? strengthMeta.color : 'bg-slate-200'}`} />
+                          <div className={`h-full flex-1 ${strengthScore >= 3 ? strengthMeta.color : 'bg-slate-200'}`} />
+                          <div className={`h-full flex-1 ${strengthScore >= 4 ? strengthMeta.color : 'bg-slate-200'}`} />
                         </div>
-                        <div className="flex justify-between text-3xs text-slate-400">
-                          <span>Password Strength: <strong className="text-white">{strength.label}</strong></span>
-                          <span>Letters & Numbers Required</span>
+                        <div className="flex justify-between text-2xs text-slate-500">
+                          <span>
+                            Strength: <strong className="text-slate-800">{strengthMeta.label}</strong>
+                          </span>
+                          <span>All 4 rules required</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 text-2xs">
+                          <span className={`flex items-center gap-1 ${pwdValidation.checks.minLength ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            <Check className="w-3 h-3" /> 8+ characters
+                          </span>
+                          <span className={`flex items-center gap-1 ${pwdValidation.checks.hasUppercase ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            <Check className="w-3 h-3" /> Uppercase letter
+                          </span>
+                          <span className={`flex items-center gap-1 ${pwdValidation.checks.hasLowercase ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            <Check className="w-3 h-3" /> Lowercase letter
+                          </span>
+                          <span className={`flex items-center gap-1 ${pwdValidation.checks.hasNumber ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            <Check className="w-3 h-3" /> Number (0-9)
+                          </span>
                         </div>
                       </div>
                     )}
@@ -740,7 +923,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                   {/* Confirm Password Field */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-300">
+                    <label className="block text-xs font-semibold text-slate-700">
                       Confirm Password
                     </label>
                     <div className="relative">
@@ -748,27 +931,67 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         <Lock className="w-4 h-4" />
                       </div>
                       <input
-                        type="password"
+                        type={showRegConfirmPassword ? 'text' : 'password'}
                         required
                         minLength={8}
+                        autoComplete="new-password"
                         value={regConfirmPassword}
                         onChange={(e) => setRegConfirmPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full pl-10 pr-4 py-2 bg-slate-950/70 border border-slate-750 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+                        placeholder="Re-enter your password"
+                        className="w-full pl-10 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 transition-all"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegConfirmPassword(!showRegConfirmPassword)}
+                        aria-label={showRegConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showRegConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
+                  </div>
+
+                  {/* Terms and Conditions Checkbox */}
+                  <div className="pt-1">
+                    <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={agreeTerms}
+                        onChange={(e) => setAgreeTerms(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30 transition shrink-0"
+                      />
+                      <span className="leading-relaxed">
+                        I agree to the{' '}
+                        <button
+                          type="button"
+                          onClick={() => onOpenCustomPage?.('terms-of-service')}
+                          className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                        >
+                          Terms and Conditions
+                        </button>{' '}
+                        and{' '}
+                        <button
+                          type="button"
+                          onClick={() => onOpenCustomPage?.('privacy-policy')}
+                          className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                        >
+                          Privacy Policy
+                        </button>
+                        .
+                      </span>
+                    </label>
                   </div>
 
                   {/* Submit Button */}
                   <button
                     type="submit"
                     disabled={regLoading}
-                    className="w-full py-3 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:from-slate-700 disabled:to-slate-800 disabled:text-slate-400 text-white text-xs font-semibold rounded-xl shadow-lg shadow-blue-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer mt-3"
+                    className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
                   >
                     {regLoading ? (
                       <>
                         <RefreshCw className="w-4 h-4 animate-spin" />
-                        <span>Creating Account & Dispatching Verification...</span>
+                        <span>Creating Account &amp; Sending Verification...</span>
                       </>
                     ) : (
                       <>
@@ -779,49 +1002,42 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   </button>
 
                   {/* Bottom Switcher */}
-                  <div className="pt-3 text-center text-xs text-slate-400">
+                  <div className="pt-3 text-center text-xs text-slate-600 border-t border-slate-100">
                     Already have an account?{' '}
                     <button
                       type="button"
-                      onClick={() => {
-                        setMode('login');
-                        setRegError(null);
-                      }}
-                      className="text-blue-400 hover:text-blue-300 font-semibold underline cursor-pointer ml-1"
+                      onClick={() => switchMode('login')}
+                      className="text-blue-600 hover:text-blue-700 font-semibold underline cursor-pointer ml-1"
                     >
-                      Sign In Here
+                      Sign In
                     </button>
                   </div>
-
                 </form>
-
               </div>
             )}
-
           </div>
         </div>
       </main>
 
       {/* Footer */}
-      <footer className="relative z-10 w-full py-4 text-center text-2xs text-slate-500 max-w-7xl mx-auto px-6">
-        <p>© {new Date().getFullYear()} {companyName}. All rights reserved. Target domain: tesfayeteklu.com.</p>
+      <footer className="w-full py-5 text-center text-xs text-slate-500 max-w-7xl mx-auto px-6">
+        <p>© {new Date().getFullYear()} {companyName}. All rights reserved.</p>
       </footer>
 
       {/* ========================================================================= */}
       {/* Forgot Password Modal Dialog                                              */}
       {/* ========================================================================= */}
       {showForgotModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 shadow-2xl relative text-left">
-            
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl p-6 sm:p-7 shadow-xl relative text-left">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-blue-600/20 text-blue-400 flex items-center justify-center border border-blue-500/20">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100">
                   <Key className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-white text-sm">Reset Your Password</h3>
-                  <p className="text-2xs text-slate-400">Receive a password recovery link in your inbox</p>
+                  <h3 className="font-bold text-slate-900 text-sm">Reset Your Password</h3>
+                  <p className="text-2xs text-slate-500">Receive a password recovery link by email</p>
                 </div>
               </div>
               <button
@@ -831,30 +1047,31 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   setForgotError(null);
                   setForgotSuccess(null);
                 }}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Close modal"
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
             {forgotError && (
-              <div className="mt-4 p-3 bg-red-950/60 border border-red-800 text-xs text-red-200 rounded-xl flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div className="mt-4 p-3 bg-red-50 border border-red-200 text-xs text-red-800 rounded-xl flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                 <span className="flex-1">{forgotError}</span>
               </div>
             )}
 
             {forgotSuccess && (
-              <div className="mt-4 p-3 bg-emerald-950/60 border border-emerald-800 text-xs text-emerald-200 rounded-xl flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="mt-4 p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 rounded-xl flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <span className="flex-1">{forgotSuccess}</span>
               </div>
             )}
 
             <form onSubmit={handleForgotSubmit} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Your Account Email Address
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Account Email Address
                 </label>
                 <input
                   type="email"
@@ -862,10 +1079,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   value={forgotEmail}
                   onChange={(e) => setForgotEmail(e.target.value)}
                   placeholder="you@domain.com"
-                  className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                 />
-                <p className="text-2xs text-slate-400 mt-1">
-                  We will send a secure password reset link to this address.
+                <p className="text-2xs text-slate-500 mt-1.5">
+                  We will send a secure Firebase password reset link to this address.
                 </p>
               </div>
 
@@ -873,31 +1090,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowForgotModal(false)}
-                  className="px-4 py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={forgotLoading || forgotCooldown > 0}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-md"
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
                   {forgotLoading ? (
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
-                  <span>
-                    {forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send Reset Link'}
-                  </span>
+                  <span>{forgotCooldown > 0 ? `Wait ${forgotCooldown}s` : 'Send Reset Link'}</span>
                 </button>
               </div>
             </form>
-
           </div>
         </div>
       )}
-
     </div>
   );
 };

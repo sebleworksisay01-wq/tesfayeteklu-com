@@ -6,7 +6,21 @@
  * Combines Cloud Firestore, Firebase Storage, and Firebase Auth with local fallback.
  */
 
-import { Project, Inquiry, SiteSettings, AdminUser } from '../types';
+import {
+  Project,
+  Inquiry,
+  SiteSettings,
+  AdminUser,
+  DigitalProduct,
+  CartItem,
+  OrderItem,
+  Order,
+  PaymentRecord,
+  PaymentLog,
+  DownloadRecord,
+  PayPalPublicConfig,
+  PayPalAdminConfig,
+} from '../types';
 import { CmsConfig, CustomPage } from '../types/cms';
 import {
   getFirestoreProjects,
@@ -27,6 +41,10 @@ import {
   saveFirestoreMediaItem,
   deleteFirestoreMediaItem,
   restoreContentRevision,
+  getFirestoreDigitalProducts,
+  saveFirestoreDigitalProduct,
+  deleteFirestoreDigitalProduct,
+  syncFirestorePayPalPublicConfig,
 } from './firestoreService';
 import {
   loginWithFirebase,
@@ -34,6 +52,7 @@ import {
   sendAdminPasswordReset,
   sendUserPasswordReset,
   resendVerificationEmail,
+  checkVerificationAndSignIn,
   logoutFromFirebase,
   subscribeToAuthState,
   mapFirebaseUserToAdmin,
@@ -41,6 +60,12 @@ import {
   handleEmailVerificationCode,
   getUserProfile,
   updateUserProfile,
+  updateOwnProfile,
+  changeOwnPassword,
+  requestOwnEmailChange,
+  getUserActivities,
+  logUserActivity,
+  validateStrongPassword,
   UnverifiedEmailError,
   AUTHORIZED_ADMIN_EMAIL,
   isAuthorizedAdminEmail,
@@ -48,6 +73,10 @@ import {
 import { auth } from '../lib/firebase';
 import {
   uploadFileToStorage,
+  uploadProfilePhoto,
+  uploadProductCoverImage,
+  uploadPrivateDigitalProductToStorage,
+  validateDigitalProductFile,
   replaceStorageImage,
   deleteFileFromStorage,
   validateStorageFile,
@@ -80,6 +109,7 @@ export {
   sendAdminPasswordReset,
   sendUserPasswordReset,
   resendVerificationEmail,
+  checkVerificationAndSignIn,
   logoutFromFirebase,
   subscribeToAuthState,
   mapFirebaseUserToAdmin,
@@ -87,10 +117,20 @@ export {
   handleEmailVerificationCode,
   getUserProfile,
   updateUserProfile,
+  updateOwnProfile,
+  changeOwnPassword,
+  requestOwnEmailChange,
+  getUserActivities,
+  logUserActivity,
+  validateStrongPassword,
   UnverifiedEmailError,
   AUTHORIZED_ADMIN_EMAIL,
   isAuthorizedAdminEmail,
   uploadFileToStorage,
+  uploadProfilePhoto,
+  uploadProductCoverImage,
+  uploadPrivateDigitalProductToStorage,
+  validateDigitalProductFile,
   replaceStorageImage,
   deleteFileFromStorage,
   validateStorageFile,
@@ -665,3 +705,378 @@ export async function resetSystemToDefaults(): Promise<void> {
   });
   if (!res.ok) throw new Error('Failed to reset system');
 }
+
+// ----------------------------------------------------
+// Digital Products, PayPal Checkout, Orders & Private Downloads
+// ----------------------------------------------------
+async function getFreshBearerHeaders(): Promise<Record<string, string>> {
+  let token = '';
+  if (auth.currentUser) {
+    try {
+      token = await auth.currentUser.getIdToken();
+    } catch {
+      token = getAuthToken() || '';
+    }
+  } else {
+    token = getAuthToken() || '';
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function fetchPublicProducts(params?: { search?: string; category?: string }): Promise<DigitalProduct[]> {
+  try {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.category && params.category !== 'All') qs.set('category', params.category);
+    const res = await fetch(`/api/products?${qs.toString()}`);
+    if (res.ok) {
+      const serverProducts = (await res.json()) as DigitalProduct[];
+      if (serverProducts.length > 0) return serverProducts;
+    }
+  } catch {
+    // Fallback to Firestore if backend offline
+  }
+
+  let fsProducts = await getFirestoreDigitalProducts(false);
+  if (params?.category && params.category !== 'All') {
+    fsProducts = fsProducts.filter((p) => p.category === params.category);
+  }
+  if (params?.search) {
+    const q = params.search.toLowerCase().trim();
+    fsProducts = fsProducts.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.shortDescription.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q)
+    );
+  }
+  return fsProducts;
+}
+
+export async function fetchPublicProductByIdOrSlug(idOrSlug: string): Promise<DigitalProduct> {
+  const res = await fetch(`/api/products/${encodeURIComponent(idOrSlug)}`);
+  if (res.ok) {
+    return res.json();
+  }
+  const all = await getFirestoreDigitalProducts(false);
+  const found = all.find((p) => p.productId === idOrSlug || p.slug === idOrSlug || p.id === idOrSlug);
+  if (!found) throw new Error('Digital product not found');
+  return found;
+}
+
+export async function fetchAdminProducts(): Promise<DigitalProduct[]> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/products', { headers });
+  if (res.ok) {
+    return res.json();
+  }
+  return getFirestoreDigitalProducts(true);
+}
+
+export async function saveAdminProduct(productData: Partial<DigitalProduct>): Promise<DigitalProduct> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/products', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(productData),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save product.');
+  }
+  // Mirror metadata to Firestore
+  await saveFirestoreDigitalProduct(data as DigitalProduct).catch(() => {});
+  return data as DigitalProduct;
+}
+
+export async function toggleProductBuyButton(productId: string, isBuyEnabled: boolean): Promise<DigitalProduct> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/buy-toggle`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ isBuyEnabled }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to toggle Buy button.');
+  }
+  await saveFirestoreDigitalProduct(data as DigitalProduct).catch(() => {});
+  return data as DigitalProduct;
+}
+
+export async function archiveAdminProduct(productId: string, isActive: boolean): Promise<DigitalProduct> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/archive`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ isActive }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to update product archive status.');
+  }
+  await saveFirestoreDigitalProduct(data as DigitalProduct).catch(() => {});
+  return data as DigitalProduct;
+}
+
+export async function deleteAdminProduct(productId: string): Promise<void> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch(`/api/admin/products/${encodeURIComponent(productId)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to delete product.');
+  }
+  await deleteFirestoreDigitalProduct(productId).catch(() => {});
+}
+
+export async function uploadAdminProductPrivateFile(
+  productId: string,
+  file: File
+): Promise<{ filePath: string; fileName: string; fileSize: number; fileType: string }> {
+  const validation = validateDigitalProductFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Invalid digital product file.');
+  }
+
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch(`/api/admin/products/${encodeURIComponent(productId)}/upload-file`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      fileName: file.name,
+      contentType: file.type || 'application/octet-stream',
+      base64Data,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to upload private product file.');
+  }
+
+  // Secondary private backup to Firebase Storage (/digital-products/, no public URL exposed)
+  uploadPrivateDigitalProductToStorage(file, productId).catch(() => {});
+
+  return data as { filePath: string; fileName: string; fileSize: number; fileType: string };
+}
+
+export async function fetchPayPalPublicConfig(): Promise<PayPalPublicConfig> {
+  const res = await fetch('/api/paypal/public-config');
+  if (!res.ok) {
+    throw new Error('Failed to load PayPal configuration.');
+  }
+  return res.json();
+}
+
+export async function fetchOrderQuote(
+  items: CartItem[]
+): Promise<{ items: OrderItem[]; totalAmount: number; currency: string }> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/orders/quote', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ items }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to verify product pricing.');
+  }
+  return data;
+}
+
+export async function createPayPalCheckoutOrder(payload: {
+  items: CartItem[];
+  customerName?: string;
+  idempotencyKey?: string;
+}): Promise<{
+  orderId: string;
+  paypalOrderId: string;
+  totalAmount: number;
+  currency: string;
+  items: OrderItem[];
+}> {
+  const headers = await getFreshBearerHeaders();
+  if (payload.idempotencyKey) {
+    headers['x-idempotency-key'] = payload.idempotencyKey;
+  }
+  const res = await fetch('/api/paypal/create-order', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to initiate PayPal checkout.');
+  }
+  return data;
+}
+
+export async function capturePayPalCheckoutOrder(payload: {
+  paypalOrderId: string;
+  orderId?: string;
+}): Promise<{ success: boolean; order: Order; alreadyCaptured?: boolean }> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/paypal/capture-order', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to confirm PayPal payment.');
+  }
+  return data;
+}
+
+export async function cancelPayPalCheckoutOrder(payload: {
+  paypalOrderId?: string;
+  orderId?: string;
+}): Promise<void> {
+  const headers = await getFreshBearerHeaders();
+  await fetch('/api/paypal/cancel-order', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+export async function fetchMyOrdersAndDownloads(): Promise<{
+  orders: Order[];
+  downloads: DownloadRecord[];
+}> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/orders/my', { headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load your purchases.');
+  }
+  return data;
+}
+
+export async function authorizeProductDownload(
+  orderId: string,
+  productId: string
+): Promise<{ downloadUrl: string; fileName: string; expiresAt: string }> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/downloads/authorize', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ orderId, productId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Download authorization denied.');
+  }
+  return data;
+}
+
+export async function fetchAdminOrdersAndPayments(): Promise<{
+  orders: Order[];
+  payments: PaymentRecord[];
+  downloads: DownloadRecord[];
+}> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/orders', { headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load orders and payment records.');
+  }
+  return data;
+}
+
+export async function fetchAdminPaymentLogs(): Promise<PaymentLog[]> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/payment-logs', { headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load payment audit logs.');
+  }
+  return data;
+}
+
+export async function issueAdminOrderRefund(
+  orderId: string,
+  note?: string
+): Promise<{ success: boolean; order: Order }> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/refund`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ note }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to issue refund.');
+  }
+  return data;
+}
+
+export async function fetchAdminPayPalConfig(): Promise<PayPalAdminConfig> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/paypal-config', { headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load PayPal administrator settings.');
+  }
+  return data;
+}
+
+export async function updateAdminPayPalConfig(
+  payload: Partial<PayPalAdminConfig> & { clientSecret?: string }
+): Promise<PayPalAdminConfig> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/paypal-config', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save PayPal settings.');
+  }
+  await syncFirestorePayPalPublicConfig({
+    enabled: data.enabled,
+    mode: data.mode,
+    clientId: data.clientId,
+    merchantEmail: data.merchantEmail,
+    defaultCurrency: data.defaultCurrency,
+    configured: data.configured,
+  }).catch(() => {});
+  return data;
+}
+
+export async function testAdminPayPalConnection(): Promise<{
+  success: boolean;
+  mode: string;
+  verifiedAt: string;
+  message: string;
+}> {
+  const headers = await getFreshBearerHeaders();
+  const res = await fetch('/api/admin/paypal-test-connection', {
+    method: 'POST',
+    headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'PayPal connection test failed.');
+  }
+  return data;
+}
+

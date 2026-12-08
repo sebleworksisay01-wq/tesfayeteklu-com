@@ -7,11 +7,20 @@ service firebase.storage {
       allow read, write: if false;
     }
 
-    // Pinned Verified Administrator Authorization Helper
+    // Designated Administrator Authorization Helper
     function isAdmin() {
       return request.auth != null
-        && request.auth.token.email_verified == true
-        && request.auth.token.email == 'contactesfaye@gmail.com';
+        && request.auth.token.email != null
+        && (
+          request.auth.token.email.lower() == 'contactesfaye@gmail.com' ||
+          request.auth.token.email.lower() == 'tesfayeteklufeyissa@gmail.com'
+        );
+    }
+
+    function isVerifiedOwner(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
     }
 
     // Valid Image MIME Type validation
@@ -27,6 +36,11 @@ service firebase.storage {
     // Maximum file size limit: 10 MB (10 * 1024 * 1024 bytes)
     function isUnderMaxSize() {
       return request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    // Maximum avatar file size limit: 5 MB
+    function isUnderAvatarMaxSize() {
+      return request.resource.size <= 5 * 1024 * 1024;
     }
 
     // 1. Public Portfolio Projects Screenshots & Covers
@@ -48,6 +62,25 @@ service firebase.storage {
       allow read: if isAdmin();
       allow create, update: if isAdmin() && isValidDocType() && isUnderMaxSize();
       allow delete: if isAdmin();
+    }
+
+    // 4. Verified User Profile Photos
+    match /profilePhotos/{userId}/{fileName} {
+      allow read: if true;
+      allow create, update: if (isVerifiedOwner(userId) || isAdmin()) && isValidImageType() && isUnderAvatarMaxSize();
+      allow delete: if isVerifiedOwner(userId) || isAdmin();
+    }
+
+    // 5. Public Digital Product Cover Images (Admin Write, Public Read)
+    match /product-covers/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidImageType() && isUnderAvatarMaxSize();
+      allow delete: if isAdmin();
+    }
+
+    // 6. Private Downloadable Digital Product Files (Strictly Admin Only - Never Publicly Readable)
+    match /digital-products/{allPaths=**} {
+      allow read, write: if isAdmin();
     }
   }
 }

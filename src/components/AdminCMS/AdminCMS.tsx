@@ -20,7 +20,8 @@ import {
   FileText, Settings, Layers, Star, AlertCircle, X, 
   Layout, Globe, Smartphone, Code2, Sliders, Database, 
   Download, Upload, RotateCcw, Palette, UserCheck, Lock, ExternalLink,
-  ImageIcon, BookOpen, Building2, Users, Compass, Phone, MessageSquareQuote, History
+  ImageIcon, BookOpen, Building2, Users, Compass, Phone, MessageSquareQuote, History,
+  Package, ShoppingBag, CreditCard
 } from 'lucide-react';
 import { AdminLoginPage } from '../../views/AdminLoginPage';
 
@@ -48,6 +49,9 @@ import { TeamManagerTab } from './TeamManagerTab';
 import { NavigationManagerTab } from './NavigationManagerTab';
 import { FooterManagerTab } from './FooterManagerTab';
 import { RevisionsBackupTab } from './RevisionsBackupTab';
+import { DigitalProductsManagerTab } from './DigitalProductsManagerTab';
+import { OrdersPaymentsManagerTab } from './OrdersPaymentsManagerTab';
+import { PayPalConfigTab } from './PayPalConfigTab';
 
 export type AdminModule = 
   | 'dashboard'          // 1. Dashboard (overview, updates, status)
@@ -64,6 +68,10 @@ export type AdminModule =
   | 'settings'           // 12. Site Settings
   | 'users'              // 13. User Management
   | 'audit-logs'         // 14. Audit Logs
+  // E-Commerce & PayPal Modules
+  | 'digital-products'   // Digital Products Catalog Management
+  | 'orders-sales'       // Orders, Payments & Refund Logs
+  | 'paypal-settings'    // PayPal Orders API v2 Configuration
   // Extended Modules & Workflows
   | 'about'              // About Us section
   | 'testimonials'       // Testimonials
@@ -299,9 +307,6 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
             <div className="text-sm font-bold tracking-tight flex items-center gap-2">
               <span>TesfayeTech Enterprise CMS &amp; SEO Engine</span>
               <span className="text-2xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded font-mono">14 Modules Active</span>
-            </div>
-            <div className="text-2xs text-slate-400">
-              Authenticated: {adminUser?.email || 'contactesfaye@gmail.com'} &bull; Cloud Firestore Active
             </div>
           </div>
         </div>
@@ -606,6 +611,50 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
             </span>
           </button>
 
+          {/* Section: E-Commerce & Payments */}
+          <div className="px-2 pt-3 pb-1 font-bold text-3xs uppercase tracking-wider text-slate-400">
+            E-Commerce &amp; PayPal
+          </div>
+
+          <button
+            onClick={() => setActiveModule('digital-products')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-semibold transition-colors cursor-pointer ${
+              activeModule === 'digital-products' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Package className="w-4 h-4 text-blue-600" />
+              <span>Digital Products</span>
+            </span>
+            <span className="text-2xs bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-medium">
+              Catalog
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveModule('orders-sales')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-semibold transition-colors cursor-pointer ${
+              activeModule === 'orders-sales' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <ShoppingBag className="w-4 h-4 text-emerald-600" />
+              <span>Orders &amp; Sales</span>
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveModule('paypal-settings')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-semibold transition-colors cursor-pointer ${
+              activeModule === 'paypal-settings' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <CreditCard className="w-4 h-4 text-indigo-600" />
+              <span>PayPal Settings</span>
+            </span>
+          </button>
+
           {/* Direct Leads & Inquiries Inbox Highlight */}
           <div className="pt-2 pb-1">
             <button
@@ -880,6 +929,24 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
               onRefreshData={loadMasterData}
               saving={saving}
             />
+          )}
+
+          {/* E-Commerce Module: Digital Products Catalog */}
+          {activeModule === 'digital-products' && (
+            <DigitalProductsManagerTab
+              onNotify={notify}
+              onProductsChanged={() => onRefreshData?.()}
+            />
+          )}
+
+          {/* E-Commerce Module: Orders, Payments & Refunds */}
+          {activeModule === 'orders-sales' && (
+            <OrdersPaymentsManagerTab onNotify={notify} />
+          )}
+
+          {/* E-Commerce Module: PayPal Configuration */}
+          {activeModule === 'paypal-settings' && (
+            <PayPalConfigTab onNotify={notify} />
           )}
 
           {/* Dedicated Inquiries Inbox */}

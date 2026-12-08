@@ -3,7 +3,12 @@ import {
   Users, Shield, CheckCircle2, AlertCircle, RefreshCw, 
   Search, Lock, Mail, Clock, ShieldAlert, Sparkles 
 } from 'lucide-react';
-import { getFirestoreUsers, updateFirestoreUser, AUTHORIZED_ADMIN_EMAIL } from '../../services/api';
+import {
+  getFirestoreUsers,
+  updateFirestoreUser,
+  AUTHORIZED_ADMIN_EMAIL,
+  isAuthorizedAdminEmail,
+} from '../../services/api';
 
 interface FirestoreUserDoc {
   id: string;
@@ -25,6 +30,16 @@ export const UserManagerTab: React.FC = () => {
   const [roleFilter, setRoleFilter] = useState('All');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const formatCreatedDate = (val: any) => {
+    if (!val) return 'N/A';
+    if (typeof val?.toDate === 'function') {
+      return val.toDate().toLocaleDateString();
+    }
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString();
+  };
 
   const loadUsers = async () => {
     setLoading(true);
@@ -84,8 +99,9 @@ export const UserManagerTab: React.FC = () => {
   }, []);
 
   const handleRoleChange = async (userId: string, userEmail: string, newRole: string) => {
-    if (userEmail?.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase() && newRole !== 'admin' && newRole !== 'Administrator') {
-      alert(`The designated super administrator (${AUTHORIZED_ADMIN_EMAIL}) role cannot be changed.`);
+    setErrorMessage(null);
+    if (isAuthorizedAdminEmail(userEmail) && newRole !== 'admin' && newRole !== 'Administrator') {
+      setErrorMessage(`The designated administrator (${userEmail}) role cannot be downgraded.`);
       return;
     }
 
@@ -96,7 +112,7 @@ export const UserManagerTab: React.FC = () => {
       setActionMessage(`Updated role for ${userEmail} to ${newRole}.`);
       setTimeout(() => setActionMessage(null), 3000);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to update role');
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to update role');
     } finally {
       setUpdatingId(null);
     }
@@ -138,6 +154,13 @@ export const UserManagerTab: React.FC = () => {
         <div className="p-3 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>{actionMessage}</span>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3 bg-red-50 text-red-800 border border-red-200 rounded-xl text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+          <span>{errorMessage}</span>
         </div>
       )}
 
@@ -191,7 +214,7 @@ export const UserManagerTab: React.FC = () => {
                 </tr>
               ) : (
                 filteredUsers.map((u) => {
-                  const isSuperAdmin = u.email?.toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase();
+                  const isSuperAdmin = isAuthorizedAdminEmail(u.email);
 
                   return (
                     <tr key={u.id} className="hover:bg-slate-50/70 transition-colors">
@@ -232,7 +255,7 @@ export const UserManagerTab: React.FC = () => {
 
                       <td className="py-3.5 px-4">
                         <span className={`px-2.5 py-1 rounded-md text-2xs font-bold capitalize ${
-                          u.role === 'admin'
+                          u.role === 'admin' || u.role === 'Administrator'
                             ? 'bg-blue-50 text-blue-700 border border-blue-200'
                             : u.role === 'editor'
                             ? 'bg-purple-50 text-purple-700 border border-purple-200'
@@ -243,7 +266,7 @@ export const UserManagerTab: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 text-2xs text-slate-500">
-                        {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : 'N/A'}
+                        {formatCreatedDate(u.createdAt)}
                       </td>
 
                       <td className="py-3.5 px-4 text-right">

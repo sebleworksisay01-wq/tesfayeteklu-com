@@ -76,15 +76,18 @@ export function validateStorageFile(file: File, options?: { allowDocuments?: boo
   return { valid: true };
 }
 
-export type StorageFolder = 'projects' | 'branding' | 'documents' | 'team' | 'clients' | 'blog';
+export type StorageFolder = 'projects' | 'branding' | 'documents' | 'team' | 'clients' | 'blog' | 'profilePhotos';
 
 /**
  * Generates a safe, collision-resistant storage path
  */
-export function generateStoragePath(folder: StorageFolder, originalName: string): string {
-  const cleanName = originalName.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
+export function generateStoragePath(folder: StorageFolder, originalName: string, userId?: string): string {
+  const cleanName = originalName.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') || 'file';
   const timestamp = Date.now();
   const randomSuffix = Math.random().toString(36).substring(2, 8);
+  if (folder === 'profilePhotos' && userId) {
+    return `profilePhotos/${userId}/${timestamp}_${randomSuffix}_${cleanName}`;
+  }
   return `${folder}/${timestamp}_${randomSuffix}_${cleanName}`;
 }
 
@@ -94,7 +97,8 @@ export function generateStoragePath(folder: StorageFolder, originalName: string)
 export function uploadFileToStorage(
   file: File,
   folder: StorageFolder = 'projects',
-  onProgress?: UploadProgressCallback
+  onProgress?: UploadProgressCallback,
+  userId?: string
 ): Promise<StorageUploadResult> {
   return new Promise((resolve, reject) => {
     // 1. Validation
@@ -102,9 +106,12 @@ export function uploadFileToStorage(
     if (!validation.valid) {
       return reject(new Error(validation.error));
     }
+    if (folder === 'profilePhotos' && file.size > 5 * 1024 * 1024) {
+      return reject(new Error('Profile photo must be 5 MB or smaller.'));
+    }
 
     // 2. Reference & Metadata
-    const storagePath = generateStoragePath(folder, file.name);
+    const storagePath = generateStoragePath(folder, file.name, userId);
     const storageRef = ref(storage, storagePath);
     const metadata = {
       contentType: file.type,
@@ -142,6 +149,162 @@ export function uploadFileToStorage(
         } catch (err: unknown) {
           reject(new Error(`Failed to retrieve download URL: ${err instanceof Error ? err.message : String(err)}`));
         }
+      }
+    );
+  });
+}
+
+/**
+ * Uploads a verified user's profile photo to /profilePhotos/{userId}/
+ */
+export function uploadProfilePhoto(
+  userId: string,
+  file: File,
+  onProgress?: UploadProgressCallback
+): Promise<StorageUploadResult> {
+  return uploadFileToStorage(file, 'profilePhotos', onProgress, userId);
+}
+
+export const ALLOWED_DIGITAL_PRODUCT_EXTENSIONS = [
+  '.pdf',
+  '.zip',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.exe',
+  '.dmg',
+  '.pkg',
+  '.msi',
+  '.apk',
+  '.tar',
+  '.gz',
+  '.7z',
+  '.rar',
+  '.csv',
+  '.txt',
+];
+
+export const MAX_DIGITAL_PRODUCT_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
+
+export function validateDigitalProductFile(file: File): { valid: boolean; error?: string } {
+  if (!file) {
+    return { valid: false, error: 'No digital product file selected.' };
+  }
+  if (file.size > MAX_DIGITAL_PRODUCT_SIZE_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    return {
+      valid: false,
+      error: `File size (${sizeMb} MB) exceeds the 100 MB digital product limit.`,
+    };
+  }
+  const lowerName = file.name.toLowerCase();
+  const hasAllowedExt = ALLOWED_DIGITAL_PRODUCT_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  if (!hasAllowedExt) {
+    return {
+      valid: false,
+      error: 'Unsupported digital file format. Allowed: PDF, ZIP, Word, Excel, PowerPoint, or software installer packages (.exe, .dmg, .apk, .msi, .tar.gz, .7z).',
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Uploads a product cover image to /product-covers/ (public read for catalog display)
+ */
+export function uploadProductCoverImage(
+  file: File,
+  productId: string,
+  onProgress?: UploadProgressCallback
+): Promise<StorageUploadResult> {
+  return new Promise((resolve, reject) => {
+    const validation = validateStorageFile(file, { allowDocuments: false });
+    if (!validation.valid) {
+      return reject(new Error(validation.error));
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      return reject(new Error('Product cover image must be 5 MB or smaller.'));
+    }
+
+    const cleanName = file.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') || 'cover';
+    const storagePath = `product-covers/${productId}/${Date.now()}_${cleanName}`;
+    const storageRef = ref(storage, storagePath);
+    const uploadTask = uploadBytesResumable(storageRef, file, {
+      contentType: file.type,
+      customMetadata: {
+        originalName: file.name,
+        uploadedAt: new Date().toISOString(),
+      },
+    });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        const percent = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+        if (onProgress) onProgress(percent, snapshot);
+      },
+      (error) => reject(new Error(`Cover upload failed: ${error.message}`)),
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          resolve({
+            downloadUrl,
+            storagePath,
+            fileName: file.name,
+            fileSize: file.size,
+            contentType: file.type,
+          });
+        } catch (err: unknown) {
+          reject(new Error(`Failed to get cover image URL: ${err instanceof Error ? err.message : String(err)}`));
+        }
+      }
+    );
+  });
+}
+
+/**
+ * Uploads a private digital product deliverable to Firebase Storage (/digital-products/{productId}/)
+ * Intentionally does NOT generate or store a permanent public download URL.
+ */
+export function uploadPrivateDigitalProductToStorage(
+  file: File,
+  productId: string,
+  onProgress?: UploadProgressCallback
+): Promise<{ storagePath: string; fileName: string; fileSize: number; contentType: string }> {
+  return new Promise((resolve, reject) => {
+    const validation = validateDigitalProductFile(file);
+    if (!validation.valid) {
+      return reject(new Error(validation.error));
+    }
+
+    const cleanName = file.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') || 'product-file';
+    const storagePath = `digital-products/${productId}/${Date.now()}_${cleanName}`;
+    const storageRef = ref(storage, storagePath);
+    const uploadTask = uploadBytesResumable(storageRef, file, {
+      contentType: file.type || 'application/octet-stream',
+      customMetadata: {
+        originalName: file.name,
+        productId,
+        uploadedAt: new Date().toISOString(),
+      },
+    });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        const percent = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+        if (onProgress) onProgress(percent, snapshot);
+      },
+      (error) => reject(new Error(`Digital file upload failed: ${error.message}`)),
+      () => {
+        resolve({
+          storagePath,
+          fileName: file.name,
+          fileSize: file.size,
+          contentType: file.type || 'application/octet-stream',
+        });
       }
     );
   });

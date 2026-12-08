@@ -22,7 +22,13 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { Project, Inquiry, UserProfile } from '../types';
+import {
+  Project,
+  Inquiry,
+  UserProfile,
+  DigitalProduct,
+  PayPalPublicConfig,
+} from '../types';
 import { CmsConfig, CustomPage, MediaItem, ContentRevision } from '../types/cms';
 import { DEFAULT_CMS_CONFIG } from '../data/initialCmsData';
 import { INITIAL_PROJECTS, INITIAL_INQUIRIES } from '../data/seedData';
@@ -30,6 +36,9 @@ import { INITIAL_PROJECTS, INITIAL_INQUIRIES } from '../data/seedData';
 // Collection identifiers for the Complete Dynamic CMS
 export const COLLECTIONS = {
   PROJECTS: 'projects',
+  PRODUCTS: 'products',
+  ORDERS: 'orders',
+  PAYPAL_CONFIG: 'paypalConfig',
   SERVICES: 'services',
   BLOG_POSTS: 'blogPosts',
   TESTIMONIALS: 'testimonials',
@@ -655,3 +664,86 @@ export async function seedFirestoreInitialData(): Promise<{ projectsCount: numbe
 
   return { projectsCount: count, settingsSaved: true };
 }
+
+// ----------------------------------------------------
+// 5. Digital Products & Public PayPal Settings (Firestore)
+// ----------------------------------------------------
+function normalizeDigitalProductDoc(id: string, data: Record<string, unknown>): DigitalProduct {
+  return {
+    id,
+    productId: String(data.productId || id),
+    slug: String(data.slug || id),
+    name: String(data.name || 'Digital Product'),
+    sku: String(data.sku || id),
+    category: String(data.category || 'Software'),
+    shortDescription: String(data.shortDescription || ''),
+    description: String(data.description || ''),
+    imagePath: String(data.imagePath || ''),
+    imageUrl: String(data.imageUrl || '/src/assets/images/web_app_dashboard_1793079158006.jpg'),
+    filePath: String(data.filePath || ''),
+    fileName: String(data.fileName || ''),
+    fileSize: Number(data.fileSize || 0),
+    fileType: String(data.fileType || ''),
+    price: Number(data.price || 0),
+    currency: String(data.currency || 'USD').toUpperCase(),
+    version: String(data.version || '1.0.0'),
+    tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
+    isPublished: Boolean(data.isPublished),
+    isActive: data.isActive !== undefined ? Boolean(data.isActive) : true,
+    isBuyEnabled: data.isBuyEnabled !== undefined ? Boolean(data.isBuyEnabled) : true,
+    purchaseCount: Number(data.purchaseCount || 0),
+    createdAt: String(data.createdAt || new Date().toISOString()),
+    updatedAt: String(data.updatedAt || new Date().toISOString()),
+  };
+}
+
+export async function getFirestoreDigitalProducts(includeDrafts = false): Promise<DigitalProduct[]> {
+  try {
+    const colRef = collection(db, COLLECTIONS.PRODUCTS);
+    const q = includeDrafts
+      ? query(colRef)
+      : query(colRef, where('isPublished', '==', true), where('isActive', '==', true));
+    const snapshot = await getDocs(q);
+    if (snapshot.empty) return [];
+    return snapshot.docs.map((d) => normalizeDigitalProductDoc(d.id, d.data()));
+  } catch (err) {
+    console.warn('Digital products Firestore read fallback notice:', err);
+    return [];
+  }
+}
+
+export async function saveFirestoreDigitalProduct(product: DigitalProduct): Promise<DigitalProduct> {
+  const docId = product.productId || product.id;
+  const docRef = doc(db, COLLECTIONS.PRODUCTS, docId);
+  const payload = sanitizeForFirestore({
+    ...product,
+    id: docId,
+    productId: docId,
+    updatedAt: new Date().toISOString(),
+  } as unknown as Record<string, unknown>);
+  try {
+    await setDoc(docRef, payload, { merge: true });
+  } catch (err) {
+    console.warn('Firestore product sync notice:', err);
+  }
+  return product;
+}
+
+export async function deleteFirestoreDigitalProduct(productId: string): Promise<void> {
+  const docRef = doc(db, COLLECTIONS.PRODUCTS, productId);
+  try {
+    await deleteDoc(docRef);
+  } catch (err) {
+    console.warn('Firestore product delete notice:', err);
+  }
+}
+
+export async function syncFirestorePayPalPublicConfig(cfg: PayPalPublicConfig): Promise<void> {
+  const docRef = doc(db, COLLECTIONS.PAYPAL_CONFIG, 'public');
+  try {
+    await setDoc(docRef, sanitizeForFirestore(cfg as unknown as Record<string, unknown>), { merge: true });
+  } catch (err) {
+    console.warn('Firestore PayPal public config sync notice:', err);
+  }
+}
+

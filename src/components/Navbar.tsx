@@ -1,19 +1,25 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Menu, X, User as UserIcon, Shield, ChevronDown, LogOut, LayoutDashboard, UserCheck } from 'lucide-react';
+import {
+  Menu, X, User as UserIcon, Shield, ChevronDown,
+  LogOut, LayoutDashboard, UserCheck, ShoppingCart,
+} from 'lucide-react';
 import { User } from 'firebase/auth';
 import { GlobalSiteIdentity, NavigationConfig } from '../types/cms';
 import { UserProfile } from '../types';
 
-export type NavTab = 
-  | 'home' 
-  | 'websites' 
-  | 'mobile' 
-  | 'webapps' 
-  | 'industries' 
-  | 'services' 
-  | 'about' 
+export type NavTab =
+  | 'home'
+  | 'products'
+  | 'checkout'
+  | 'websites'
+  | 'mobile'
+  | 'webapps'
+  | 'industries'
+  | 'services'
+  | 'about'
   | 'contact'
   | 'blog'
+  | 'dashboard'
   | 'account'
   | 'login'
   | 'register';
@@ -24,9 +30,12 @@ interface NavbarProps {
   onRequestProject: () => void;
   onOpenLogin: () => void;
   onOpenRegister?: () => void;
+  onOpenDashboard?: () => void;
   onOpenAccount?: () => void;
   onOpenAdminCMS?: () => void;
   onLogout?: () => void;
+  onOpenCart?: () => void;
+  cartCount?: number;
   currentUser?: User | null;
   userProfile?: UserProfile | null;
   isAdmin?: boolean;
@@ -40,20 +49,22 @@ export const Navbar: React.FC<NavbarProps> = ({
   onRequestProject,
   onOpenLogin,
   onOpenRegister,
+  onOpenDashboard,
   onOpenAccount,
   onOpenAdminCMS,
   onLogout,
+  onOpenCart,
+  cartCount = 0,
   currentUser,
   userProfile,
   isAdmin = false,
   identity,
-  navigation
+  navigation,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdown on outside click
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -71,7 +82,15 @@ export const Navbar: React.FC<NavbarProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Top header navigation exclusions: Website Design, Mobile Apps, Web Applications
+  const handleDashboardClick = () => {
+    setMobileMenuOpen(false);
+    setUserDropdownOpen(false);
+    if (onOpenDashboard) onOpenDashboard();
+    else if (onOpenAccount) onOpenAccount();
+    else handleNav('dashboard');
+  };
+
+  // Top header navigation exclusions
   const REMOVED_HEADER_TABS = new Set(['websites', 'mobile', 'webapps', 'industries']);
   const REMOVED_HEADER_LABELS = [
     'website design',
@@ -82,13 +101,21 @@ export const Navbar: React.FC<NavbarProps> = ({
     'industries',
   ];
 
-  const baseItems = navigation?.items ? [...navigation.items] : [
-    { id: 'nav-home', label: 'Home', tab: 'home', visible: true, order: 1 },
-    { id: 'nav-services', label: 'Services', tab: 'services', visible: true, order: 2 },
-    { id: 'nav-about', label: 'About Us', tab: 'about', visible: true, order: 3 },
-    { id: 'nav-blog', label: 'Blog', tab: 'blog', visible: true, order: 4 },
-    { id: 'nav-contact', label: 'Contact', tab: 'contact', visible: true, order: 5 }
-  ];
+  const baseItems = navigation?.items
+    ? [...navigation.items]
+    : [
+        { id: 'nav-home', label: 'Home', tab: 'home', visible: true, order: 1 },
+        { id: 'nav-products', label: 'Products', tab: 'products', visible: true, order: 2 },
+        { id: 'nav-services', label: 'Services', tab: 'services', visible: true, order: 3 },
+        { id: 'nav-about', label: 'About Us', tab: 'about', visible: true, order: 4 },
+        { id: 'nav-blog', label: 'Blog', tab: 'blog', visible: true, order: 5 },
+        { id: 'nav-contact', label: 'Contact', tab: 'contact', visible: true, order: 6 },
+      ];
+
+  // Ensure the Products menu always appears in main navigation even with older saved CMS nav lists
+  if (!baseItems.some((item) => item.tab === 'products')) {
+    baseItems.push({ id: 'nav-products', label: 'Products', tab: 'products', visible: true, order: 1.5 });
+  }
 
   const navItems = baseItems
     .filter((item) => {
@@ -104,12 +131,18 @@ export const Navbar: React.FC<NavbarProps> = ({
   const logoText = identity?.logoText || 'TesfayeTech';
   const ctaText = navigation?.ctaButtonText || 'Request a Project';
 
-  const userDisplayName = userProfile?.fullName || currentUser?.displayName || currentUser?.email?.split('@')[0] || 'My Account';
+  // Only treat user as logged in if verified (or designated admin)
+  const isVerifiedSignedIn = Boolean(currentUser && (currentUser.emailVerified || isAdmin));
+  const userDisplayName =
+    userProfile?.fullName ||
+    currentUser?.displayName ||
+    currentUser?.email?.split('@')[0] ||
+    'User';
   const userEmail = userProfile?.email || currentUser?.email || '';
+  const photoURL = userProfile?.photoURL || userProfile?.avatarUrl || currentUser?.photoURL || null;
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-      
       {/* Optional Top Announcement Bar configured in CMS */}
       {identity?.announcementBar?.enabled && identity.announcementBar.text && (
         <div className="bg-slate-900 text-white text-xs px-4 py-1.5 text-center flex items-center justify-center gap-2">
@@ -127,8 +160,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between gap-4 md:gap-8 h-18">
-          
-          {/* Zone 1: Single text element wordmark (or configured logo image) */}
+          {/* Zone 1: Brand Wordmark / Logo */}
           <button
             onClick={() => handleNav('home')}
             className="flex items-center gap-2 text-left group focus:outline-none shrink-0 cursor-pointer"
@@ -154,13 +186,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </button>
 
-          {/* Zone 2: Clean single-line text navigation links */}
+          {/* Zone 2: Primary Navigation Links */}
           <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 onClick={() => handleNav(item.tab)}
-                className={`hover:text-slate-900 transition-colors whitespace-nowrap py-1 cursor-pointer ${
+                className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 cursor-pointer ${
                   currentTab === item.tab ? 'text-blue-600 font-semibold' : ''
                 }`}
               >
@@ -169,123 +201,165 @@ export const Navbar: React.FC<NavbarProps> = ({
             ))}
           </nav>
 
-          {/* Zone 3: Authentication & Primary Action */}
-          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            
-            {/* User Profile Menu (when authenticated) */}
-            {currentUser && (
-              <div className="relative" ref={dropdownRef}>
+          {/* Zone 3: Auth Links / Verified User Controls + Primary CTA */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {!isVerifiedSignedIn ? (
+              /* Logged-out visitors: Display Login and Register */
+              <div className="hidden sm:flex items-center gap-2 shrink-0">
                 <button
-                  onClick={() => setUserDropdownOpen(!userDropdownOpen)}
-                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-medium transition-all shadow-2xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                  aria-expanded={userDropdownOpen}
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-bold text-2xs uppercase">
-                    {userDisplayName.charAt(0)}
-                  </div>
-                  <span className="max-w-[100px] sm:max-w-[130px] truncate font-semibold text-slate-900">
-                    {userDisplayName}
-                  </span>
-                  {isAdmin && (
-                    <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-3xs font-semibold bg-indigo-100 text-indigo-700">
-                      Admin
-                    </span>
-                  )}
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500 transition-transform duration-200" style={{ transform: userDropdownOpen ? 'rotate(180deg)' : 'none' }} />
+                  Login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => (onOpenRegister ? onOpenRegister() : handleNav('register'))}
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Register
+                </button>
+              </div>
+            ) : (
+              /* Authenticated & verified users: Display Dashboard, Profile / Name, and Sign Out */
+              <div className="hidden sm:flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDashboardClick}
+                  className={`px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                    currentTab === 'dashboard' || currentTab === 'account'
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'text-slate-700 hover:text-blue-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <LayoutDashboard className="w-4 h-4" />
+                  <span>Dashboard</span>
                 </button>
 
-                {/* Dropdown Menu */}
-                {userDropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-64 bg-white border border-slate-200 rounded-2xl shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
-                    
-                    {/* User Identity Info */}
-                    <div className="px-4 py-3 border-b border-slate-100">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                          {userDisplayName.charAt(0)}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-slate-900 truncate">
-                            {userDisplayName}
-                          </p>
-                          <p className="text-2xs text-slate-500 truncate">
-                            {userEmail}
-                          </p>
+                <div className="relative" ref={dropdownRef}>
+                  <button
+                    type="button"
+                    onClick={() => setUserDropdownOpen(!userDropdownOpen)}
+                    className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-medium transition-all cursor-pointer whitespace-nowrap shrink-0"
+                    aria-expanded={userDropdownOpen}
+                  >
+                    {photoURL ? (
+                      <img
+                        src={photoURL}
+                        alt={userDisplayName}
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-2xs uppercase shrink-0">
+                        {userDisplayName.charAt(0)}
+                      </div>
+                    )}
+                    <span className="max-w-[110px] truncate font-semibold text-slate-900">
+                      {userDisplayName}
+                    </span>
+                    <ChevronDown
+                      className="w-3.5 h-3.5 text-slate-500 transition-transform duration-200"
+                      style={{ transform: userDropdownOpen ? 'rotate(180deg)' : 'none' }}
+                    />
+                  </button>
+
+                  {userDropdownOpen && (
+                    <div className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-2xl shadow-xl py-2 z-50">
+                      <div className="px-4 py-3 border-b border-slate-100">
+                        <p className="text-xs font-bold text-slate-900 truncate">{userDisplayName}</p>
+                        <p className="text-2xs text-slate-500 truncate">{userEmail}</p>
+                        <div className="mt-1.5 flex items-center gap-1.5 text-2xs font-medium text-emerald-700">
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>Verified Account</span>
                         </div>
                       </div>
-                      <div className="mt-2 flex items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 text-3xs font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/60">
-                          <UserCheck className="w-3 h-3 text-emerald-600" />
-                          <span>Verified Account</span>
-                        </span>
-                        {isAdmin && (
-                          <span className="inline-flex items-center gap-1 text-3xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/60">
-                            <Shield className="w-3 h-3 text-indigo-600" />
-                            <span>Administrator</span>
-                          </span>
+
+                      <div className="py-1">
+                        <button
+                          type="button"
+                          onClick={handleDashboardClick}
+                          className="w-full px-4 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 hover:text-blue-600 flex items-center gap-2.5 transition-colors cursor-pointer"
+                        >
+                          <LayoutDashboard className="w-4 h-4 text-slate-400" />
+                          <span>User Dashboard</span>
+                        </button>
+
+                        {isAdmin && onOpenAdminCMS && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUserDropdownOpen(false);
+                              onOpenAdminCMS();
+                            }}
+                            className="w-full px-4 py-2 text-left text-xs font-semibold text-indigo-600 hover:bg-indigo-50/70 flex items-center gap-2.5 transition-colors cursor-pointer"
+                          >
+                            <Shield className="w-4 h-4 text-indigo-500" />
+                            <span>Admin CMS</span>
+                          </button>
                         )}
                       </div>
-                    </div>
 
-                    {/* Menu Options */}
-                    <div className="py-1">
-                      {/* My Account */}
-                      <button
-                        onClick={() => {
-                          setUserDropdownOpen(false);
-                          if (onOpenAccount) onOpenAccount();
-                          else handleNav('account');
-                        }}
-                        className="w-full px-4 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 hover:text-blue-600 flex items-center gap-2.5 transition-colors cursor-pointer"
-                      >
-                        <UserIcon className="w-4 h-4 text-slate-400" />
-                        <span>My Account</span>
-                      </button>
-
-                      {/* Admin CMS (ADMINISTRATOR ONLY) */}
-                      {isAdmin && onOpenAdminCMS && (
+                      <div className="pt-1 border-t border-slate-100">
                         <button
+                          type="button"
                           onClick={() => {
                             setUserDropdownOpen(false);
-                            onOpenAdminCMS();
+                            onLogout?.();
                           }}
-                          className="w-full px-4 py-2 text-left text-xs font-semibold text-indigo-600 hover:bg-indigo-50/70 flex items-center gap-2.5 transition-colors cursor-pointer"
+                          className="w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50 flex items-center gap-2.5 transition-colors cursor-pointer"
                         >
-                          <LayoutDashboard className="w-4 h-4 text-indigo-500" />
-                          <span>Admin CMS</span>
+                          <LogOut className="w-4 h-4 text-red-500" />
+                          <span>Sign Out</span>
                         </button>
-                      )}
+                      </div>
                     </div>
+                  )}
+                </div>
 
-                    {/* Sign Out */}
-                    <div className="pt-1 border-t border-slate-100">
-                      <button
-                        onClick={() => {
-                          setUserDropdownOpen(false);
-                          if (onLogout) onLogout();
-                        }}
-                        className="w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50 flex items-center gap-2.5 transition-colors cursor-pointer"
-                      >
-                        <LogOut className="w-4 h-4 text-red-500" />
-                        <span>Sign Out</span>
-                      </button>
-                    </div>
-
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => onLogout?.()}
+                  className="px-2.5 py-2 text-xs font-semibold text-slate-600 hover:text-red-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1"
+                  title="Sign Out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
               </div>
             )}
 
-            {/* Request a Project Primary CTA Button */}
+            {/* Cart Drawer Trigger */}
+            {onOpenCart && (
+              <button
+                type="button"
+                onClick={onOpenCart}
+                className="relative p-2 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer shrink-0"
+                title="View Shopping Cart"
+                aria-label="Open shopping cart"
+              >
+                <ShoppingCart className="w-4 h-4 sm:w-5 sm:h-5" />
+                {cartCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-blue-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                    {cartCount > 99 ? '99+' : cartCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Primary CTA Button */}
             <button
+              type="button"
               onClick={onRequestProject}
-              className="px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 rounded-xl hover:bg-blue-700 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 shadow-sm shadow-blue-500/20 cursor-pointer"
+              className="px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 rounded-xl hover:bg-blue-700 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 shadow-xs cursor-pointer"
             >
               {ctaText}
             </button>
 
             {/* Mobile Hamburger toggle */}
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
               aria-label="Toggle Navigation Menu"
@@ -293,22 +367,52 @@ export const Navbar: React.FC<NavbarProps> = ({
               {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
             </button>
           </div>
-
         </div>
       </div>
 
       {/* Mobile Collapsible Navigation Menu */}
       {mobileMenuOpen && (
-        <div className="lg:hidden bg-white border-b border-slate-200 px-4 pt-3 pb-6 space-y-2 shadow-lg animate-in slide-in-from-top-2 duration-200">
-          
-          {/* Mobile Auth Status Block */}
-          {/* Mobile Auth Status Block (when authenticated) */}
-          {currentUser && (
+        <div className="lg:hidden bg-white border-b border-slate-200 px-4 pt-3 pb-6 space-y-2 shadow-lg">
+          {/* Mobile Auth Section */}
+          {!isVerifiedSignedIn ? (
+            <div className="grid grid-cols-2 gap-2 pb-2 border-b border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenLogin();
+                }}
+                className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl text-xs cursor-pointer"
+              >
+                Login
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  if (onOpenRegister) onOpenRegister();
+                  else handleNav('register');
+                }}
+                className="py-2.5 px-3 bg-blue-50 border border-blue-200 text-blue-700 font-semibold rounded-xl text-xs cursor-pointer"
+              >
+                Register
+              </button>
+            </div>
+          ) : (
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 mb-2">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                  {userDisplayName.charAt(0)}
-                </div>
+                {photoURL ? (
+                  <img
+                    src={photoURL}
+                    alt={userDisplayName}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                    {userDisplayName.charAt(0)}
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-slate-900 truncate">{userDisplayName}</div>
                   <div className="text-2xs text-slate-500 truncate">{userEmail}</div>
@@ -316,52 +420,37 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
               <div className="mt-3 pt-2 border-t border-slate-200/60 grid grid-cols-2 gap-2">
                 <button
+                  type="button"
+                  onClick={handleDashboardClick}
+                  className="py-2 px-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Dashboard</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    if (onOpenAccount) onOpenAccount();
-                    else handleNav('account');
+                    onLogout?.();
                   }}
-                  className="py-1.5 px-2 bg-white border border-slate-200 rounded-lg text-2xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="py-2 px-2 bg-red-50 border border-red-200 rounded-lg text-xs font-semibold text-red-600 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <UserIcon className="w-3.5 h-3.5 text-slate-500" />
-                  <span>My Account</span>
+                  <LogOut className="w-3.5 h-3.5 text-red-500" />
+                  <span>Sign Out</span>
                 </button>
-                {isAdmin && onOpenAdminCMS ? (
-                  <button
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onOpenAdminCMS();
-                    }}
-                    className="py-1.5 px-2 bg-indigo-600 text-white rounded-lg text-2xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <LayoutDashboard className="w-3.5 h-3.5 text-white" />
-                    <span>Admin CMS</span>
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      if (onLogout) onLogout();
-                    }}
-                    className="py-1.5 px-2 bg-red-50 border border-red-200 rounded-lg text-2xs font-semibold text-red-600 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-red-500" />
-                    <span>Sign Out</span>
-                  </button>
-                )}
               </div>
-              {isAdmin && (
-                <div className="mt-2 text-right">
-                  <button
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      if (onLogout) onLogout();
-                    }}
-                    className="text-3xs text-red-600 hover:underline cursor-pointer"
-                  >
-                    Sign Out
-                  </button>
-                </div>
+              {isAdmin && onOpenAdminCMS && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAdminCMS();
+                  }}
+                  className="mt-2 w-full py-2 px-2 bg-indigo-600 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5 text-white" />
+                  <span>Admin CMS</span>
+                </button>
               )}
             </div>
           )}
@@ -372,7 +461,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               key={item.id}
               onClick={() => handleNav(item.tab)}
               className={`w-full text-left px-3 py-2.5 rounded-md text-sm font-medium cursor-pointer ${
-                currentTab === item.tab ? 'bg-blue-50 text-blue-600 font-semibold' : 'text-slate-700 hover:bg-slate-50'
+                currentTab === item.tab
+                  ? 'bg-blue-50 text-blue-600 font-semibold'
+                  : 'text-slate-700 hover:bg-slate-50'
               }`}
             >
               {item.label}
@@ -386,7 +477,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 setMobileMenuOpen(false);
                 onRequestProject();
               }}
-              className="w-full py-2.5 bg-blue-600 text-white font-semibold rounded-lg text-xs cursor-pointer shadow-sm"
+              className="w-full py-2.5 bg-blue-600 text-white font-semibold rounded-lg text-xs cursor-pointer shadow-xs"
             >
               {ctaText}
             </button>

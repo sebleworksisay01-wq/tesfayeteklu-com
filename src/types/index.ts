@@ -115,11 +115,153 @@ export interface UserProfile {
   displayName?: string;
   name?: string;
   email: string;
+  phoneNumber?: string;
+  photoURL?: string | null;
+  avatarUrl?: string | null;
   role: 'Administrator' | 'User' | 'admin' | 'editor' | 'user' | string;
   emailVerified: boolean;
   status?: string;
-  accountStatus: 'active' | 'suspended';
+  accountStatus: 'pending_verification' | 'active' | 'suspended';
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
+}
+
+export interface UserActivity {
+  id: string;
+  uid: string;
+  action: string;
+  description: string;
+  timestamp: string;
+}
+
+export type PaymentStatus = 'Pending' | 'Paid' | 'Failed' | 'Cancelled' | 'Refunded';
+export type OrderStatus = 'Created' | 'Processing' | 'Completed' | 'Cancelled' | 'Failed' | 'Refunded';
+
+export interface DigitalProduct {
+  id: string;
+  productId: string;
+  slug: string;
+  name: string;
+  sku: string;
+  category: string;
+  shortDescription: string;
+  description: string;
+  imagePath: string;
+  imageUrl: string;
+  filePath: string;
+  fileName: string;
+  fileSize: number;
+  fileType?: string;
+  price: number;
+  currency: string;
+  version: string;
+  tags: string[];
+  isPublished: boolean;
+  isActive: boolean;
+  isBuyEnabled: boolean;
+  purchaseCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CartItem {
+  productId: string;
+  quantity: number;
+}
+
+export interface OrderItem {
+  productId: string;
+  productName: string;
+  sku?: string;
+  imageUrl?: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  fileName?: string;
+}
+
+export interface Order {
+  orderId: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  productId: string;
+  productName: string;
+  productImageUrl?: string;
+  items: OrderItem[];
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  currency: string;
+  paypalOrderId: string;
+  paypalCaptureId?: string;
+  paypalRefundId?: string;
+  paypalPayerEmail?: string;
+  paymentStatus: PaymentStatus;
+  orderStatus: OrderStatus;
+  environment?: 'sandbox' | 'production';
+  purchasedAt: string;
+  updatedAt: string;
+  refundedAt?: string;
+}
+
+export interface PaymentRecord {
+  paymentId: string;
+  orderId: string;
+  userId: string;
+  customerName?: string;
+  customerEmail: string;
+  provider: 'PayPal';
+  environment: 'sandbox' | 'production';
+  paypalOrderId: string;
+  paypalCaptureId?: string;
+  paypalRefundId?: string;
+  amount: number;
+  currency: string;
+  status: PaymentStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentLog {
+  logId: string;
+  orderId?: string;
+  userId?: string;
+  eventType: string;
+  status: string;
+  message: string;
+  paypalOrderId?: string;
+  paypalCaptureId?: string;
+  actorEmail?: string;
+  timestamp: string;
+}
+
+export interface DownloadRecord {
+  downloadId: string;
+  orderId: string;
+  userId: string;
+  productId: string;
+  productName?: string;
+  fileName?: string;
+  downloadedAt: string;
+}
+
+export interface PayPalPublicConfig {
+  enabled: boolean;
+  mode: 'sandbox' | 'production';
+  clientId: string;
+  merchantEmail: string;
+  defaultCurrency: string;
+  configured: boolean;
+}
+
+export interface PayPalAdminConfig extends PayPalPublicConfig {
+  hasClientSecret: boolean;
+  maskedClientSecret: string;
+  webhookId: string;
+  webhookVerified: boolean;
+  productionEligibilityConfirmed: boolean;
+  lastVerifiedAt?: string;
+  updatedAt?: string;
 }

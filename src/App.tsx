@@ -5,11 +5,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { User } from 'firebase/auth';
-import { Project, UserProfile } from './types';
+import { Project, UserProfile, DigitalProduct, CartItem } from './types';
 import { CmsConfig, CustomPage, BlogArticle } from './types/cms';
 import { 
   fetchProjects, 
   fetchCmsConfig, 
+  fetchPublicProducts,
   verifyAdmin, 
   getAuthToken, 
   testConnection, 
@@ -31,53 +32,79 @@ import { ContactView } from './views/ContactView';
 import { CustomPageView } from './views/CustomPageView';
 import { BlogView } from './views/BlogView';
 import { BlogPostView } from './views/BlogPostView';
+import { ProductsView } from './views/ProductsView';
+import { CheckoutView } from './views/CheckoutView';
 import { NotFoundView } from './views/NotFoundView';
 import { SEOHead } from './components/SEOHead';
 import { InquiryModal } from './components/InquiryModal';
 import { ProjectDetailModal } from './components/ProjectDetailModal';
 import { InteractiveSimulatorModal } from './components/InteractiveSimulators';
+import { CartDrawer } from './components/CartDrawer';
 import { AdminCMS } from './components/AdminCMS/AdminCMS';
 import { AuthPage } from './views/AuthPage';
 import { AdminLoginPage } from './views/AdminLoginPage';
 import { AccountView } from './views/AccountView';
-import { Shield, ArrowLeft } from 'lucide-react';
+import { Shield } from 'lucide-react';
 
 export default function App() {
   // Helper to parse path into tab and slugs
   const parsePath = (path: string) => {
-    if (path === '/' || path === '') return { tab: 'home', blogSlug: null, pageSlug: null };
-    if (path === '/blog' || path === '/blog/') return { tab: 'blog', blogSlug: null, pageSlug: null };
+    if (path === '/' || path === '') return { tab: 'home', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/products' || path === '/products/') return { tab: 'products', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path.startsWith('/products/')) {
+      const slug = path.replace('/products/', '').split('/')[0];
+      return { tab: 'products', blogSlug: null, pageSlug: null, productSlug: slug };
+    }
+    if (path === '/checkout' || path === '/checkout/') return { tab: 'checkout', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/blog' || path === '/blog/') return { tab: 'blog', blogSlug: null, pageSlug: null, productSlug: null };
     if (path.startsWith('/blog/')) {
       const slug = path.replace('/blog/', '').split('/')[0];
-      return { tab: 'blog-post', blogSlug: slug, pageSlug: null };
+      return { tab: 'blog-post', blogSlug: slug, pageSlug: null, productSlug: null };
     }
     if (path.startsWith('/page/')) {
       const slug = path.replace('/page/', '').split('/')[0];
-      return { tab: 'custom-page', blogSlug: null, pageSlug: slug };
+      return { tab: 'custom-page', blogSlug: null, pageSlug: slug, productSlug: null };
     }
-    if (path === '/about' || path === '/about/') return { tab: 'about', blogSlug: null, pageSlug: null };
-    if (path === '/services' || path === '/services/') return { tab: 'services', blogSlug: null, pageSlug: null };
-    if (path === '/services/website-design' || path === '/websites') return { tab: 'websites', blogSlug: null, pageSlug: null };
-    if (path === '/services/mobile-apps' || path === '/mobile') return { tab: 'mobile', blogSlug: null, pageSlug: null };
-    if (path === '/services/web-applications' || path === '/webapps') return { tab: 'webapps', blogSlug: null, pageSlug: null };
-    if (path === '/portfolio' || path === '/portfolio/') return { tab: 'webapps', blogSlug: null, pageSlug: null };
-    if (path === '/contact' || path === '/contact/') return { tab: 'contact', blogSlug: null, pageSlug: null };
-    if (path === '/login' || path === '/login/') return { tab: 'login', blogSlug: null, pageSlug: null };
-    if (path === '/register' || path === '/register/') return { tab: 'register', blogSlug: null, pageSlug: null };
-    if (path === '/account' || path === '/account/') return { tab: 'account', blogSlug: null, pageSlug: null };
-    if (path.startsWith('/admin')) return { tab: 'admin', blogSlug: null, pageSlug: null };
-    return { tab: 'not-found', blogSlug: null, pageSlug: null };
+    if (path === '/about' || path === '/about/') return { tab: 'about', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/services' || path === '/services/') return { tab: 'services', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/services/website-design' || path === '/websites') return { tab: 'websites', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/services/mobile-apps' || path === '/mobile') return { tab: 'mobile', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/services/web-applications' || path === '/webapps') return { tab: 'webapps', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/portfolio' || path === '/portfolio/') return { tab: 'webapps', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/contact' || path === '/contact/') return { tab: 'contact', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/login' || path === '/login/') return { tab: 'login', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/register' || path === '/register/') return { tab: 'register', blogSlug: null, pageSlug: null, productSlug: null };
+    if (path === '/dashboard' || path.startsWith('/dashboard/') || path === '/account' || path === '/account/') {
+      return { tab: 'dashboard', blogSlug: null, pageSlug: null, productSlug: null };
+    }
+    if (path.startsWith('/admin')) return { tab: 'admin', blogSlug: null, pageSlug: null, productSlug: null };
+    return { tab: 'not-found', blogSlug: null, pageSlug: null, productSlug: null };
   };
 
   const initialRoute = parsePath(window.location.pathname);
   const [currentTab, setCurrentTab] = useState<string>(initialRoute.tab);
   const [projects, setProjects] = useState<Project[]>(INITIAL_PROJECTS);
+  const [digitalProducts, setDigitalProducts] = useState<DigitalProduct[]>([]);
+  const [productsLoading, setProductsLoading] = useState<boolean>(true);
   const [cms, setCms] = useState<CmsConfig>(DEFAULT_CMS_CONFIG);
   const [loading, setLoading] = useState<boolean>(true);
+
+  // Shopping Cart & Post-Login Redirect State
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('tesfaye_cart_items');
+      return saved ? (JSON.parse(saved) as CartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [cartDrawerOpen, setCartDrawerOpen] = useState<boolean>(false);
+  const [postAuthRedirectPath, setPostAuthRedirectPath] = useState<string | null>(null);
 
   // Authentication State
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isEmailVerified, setIsEmailVerified] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => Boolean(getAuthToken()));
   const [authChecking, setAuthChecking] = useState<boolean>(true);
@@ -88,6 +115,7 @@ export default function App() {
   // Slugs for dynamic routes
   const [activeCustomPageSlug, setActiveCustomPageSlug] = useState<string | null>(initialRoute.pageSlug);
   const [activeBlogSlug, setActiveBlogSlug] = useState<string | null>(initialRoute.blogSlug);
+  const [activeProductSlug, setActiveProductSlug] = useState<string | null>(initialRoute.productSlug);
 
   // Modals state
   const [inquiryModalOpen, setInquiryModalOpen] = useState<boolean>(false);
@@ -105,6 +133,7 @@ export default function App() {
     const unsubscribeAuth = subscribeToAuthState((authState) => {
       setCurrentUser(authState.user);
       setUserProfile(authState.profile);
+      setIsEmailVerified(authState.isEmailVerified);
       if (authState.isAdmin) {
         setIsAdmin(true);
         setIsAdminLoggedIn(true);
@@ -123,6 +152,7 @@ export default function App() {
       setCurrentTab(parsed.tab);
       setActiveBlogSlug(parsed.blogSlug);
       setActiveCustomPageSlug(parsed.pageSlug);
+      setActiveProductSlug(parsed.productSlug);
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -132,6 +162,15 @@ export default function App() {
     };
   }, []);
 
+  // Persist cart items in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem('tesfaye_cart_items', JSON.stringify(cartItems));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cartItems]);
+
   // Update dynamic page title from CMS configuration
   useEffect(() => {
     if (cms?.seo?.defaultTitle) {
@@ -139,19 +178,51 @@ export default function App() {
     }
   }, [cms]);
 
+  // Redirect verified authenticated users away from /login or /register to pending checkout or /dashboard
+  useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hasVerificationCode = Boolean(searchParams.get('oobCode'));
+    if (
+      !authChecking &&
+      !hasVerificationCode &&
+      (currentTab === 'login' || currentTab === 'register') &&
+      currentUser &&
+      (isEmailVerified || currentUser.emailVerified || isAdmin)
+    ) {
+      const target = postAuthRedirectPath === '/checkout'
+        ? '/checkout'
+        : isAdmin
+          ? '/admin'
+          : '/dashboard';
+      const nextTab = postAuthRedirectPath === '/checkout'
+        ? 'checkout'
+        : isAdmin
+          ? 'admin'
+          : 'dashboard';
+      if (postAuthRedirectPath) setPostAuthRedirectPath(null);
+      window.history.replaceState({}, '', target);
+      setCurrentPath(target);
+      setCurrentTab(nextTab);
+    }
+  }, [authChecking, currentTab, currentUser, isEmailVerified, isAdmin, postAuthRedirectPath]);
+
   const loadMasterData = async () => {
     try {
       setLoading(true);
-      const [cmsData, projData] = await Promise.all([
+      setProductsLoading(true);
+      const [cmsData, projData, prodData] = await Promise.all([
         fetchCmsConfig().catch(() => DEFAULT_CMS_CONFIG),
-        fetchProjects({ includeDrafts: false }).catch(() => INITIAL_PROJECTS)
+        fetchProjects({ includeDrafts: false }).catch(() => INITIAL_PROJECTS),
+        fetchPublicProducts().catch(() => []),
       ]);
       if (cmsData) setCms(cmsData);
       if (projData && projData.length > 0) setProjects(projData);
+      setDigitalProducts(prodData);
     } catch (err) {
       console.warn('Notice loading CMS state:', err);
     } finally {
       setLoading(false);
+      setProductsLoading(false);
     }
   };
 
@@ -187,10 +258,10 @@ export default function App() {
     setCurrentTab('register');
   };
 
-  const navigateToAccount = () => {
-    window.history.pushState({}, '', '/account');
-    setCurrentPath('/account');
-    setCurrentTab('account');
+  const navigateToDashboard = () => {
+    window.history.pushState({}, '', '/dashboard');
+    setCurrentPath('/dashboard');
+    setCurrentTab('dashboard');
   };
 
   const exitAdmin = () => {
@@ -203,6 +274,7 @@ export default function App() {
     await logoutAdmin();
     setCurrentUser(null);
     setUserProfile(null);
+    setIsEmailVerified(false);
     setIsAdmin(false);
     setIsAdminLoggedIn(false);
     exitAdmin();
@@ -211,6 +283,8 @@ export default function App() {
   const getRoutePath = (tab: string, blogSlug?: string | null, pageSlug?: string | null) => {
     switch (tab) {
       case 'home': return '/';
+      case 'products': return '/products';
+      case 'checkout': return '/checkout';
       case 'websites': return '/services/website-design';
       case 'mobile': return '/services/mobile-apps';
       case 'webapps': return '/services/web-applications';
@@ -223,9 +297,54 @@ export default function App() {
       case 'custom-page': return pageSlug ? `/page/${pageSlug}` : '/';
       case 'login': return '/login';
       case 'register': return '/register';
-      case 'account': return '/account';
+      case 'dashboard':
+      case 'account': return '/dashboard';
       default: return '/';
     }
+  };
+
+  const handleAddToCart = (product: DigitalProduct, quantity = 1) => {
+    if (!product.isBuyEnabled) return;
+    setCartItems((prev) => {
+      const idx = prev.findIndex((i) => i.productId === product.productId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], quantity: Math.min(99, next[idx].quantity + quantity) };
+        return next;
+      }
+      return [...prev, { productId: product.productId, quantity }];
+    });
+    setCartDrawerOpen(true);
+  };
+
+  const handleBuyNow = (product: DigitalProduct, quantity = 1) => {
+    if (!product.isBuyEnabled) return;
+    setCartItems((prev) => {
+      const exists = prev.some((i) => i.productId === product.productId);
+      if (exists) {
+        return prev.map((i) =>
+          i.productId === product.productId ? { ...i, quantity } : i
+        );
+      }
+      return [{ productId: product.productId, quantity }];
+    });
+    setCartDrawerOpen(false);
+    if (!currentUser || (!isEmailVerified && !currentUser.emailVerified && !isAdmin)) {
+      setPostAuthRedirectPath('/checkout');
+      navigateToLogin();
+      return;
+    }
+    handleSelectTab('checkout');
+  };
+
+  const handleProceedToCheckout = () => {
+    setCartDrawerOpen(false);
+    if (!currentUser || (!isEmailVerified && !currentUser.emailVerified && !isAdmin)) {
+      setPostAuthRedirectPath('/checkout');
+      navigateToLogin();
+      return;
+    }
+    handleSelectTab('checkout');
   };
 
   const handleSelectTab = (tab: string) => {
@@ -282,15 +401,32 @@ export default function App() {
         initialMode={currentTab === 'register' || currentPath === '/register' ? 'register' : 'login'}
         identity={cms.identity}
         onLoginSuccess={(profile, userIsAdmin) => {
-          if (userIsAdmin) {
+          if (postAuthRedirectPath === '/checkout') {
+            setUserProfile(profile);
+            setIsEmailVerified(true);
+            if (userIsAdmin) {
+              setIsAdmin(true);
+              setIsAdminLoggedIn(true);
+            }
+            setPostAuthRedirectPath(null);
+            window.history.pushState({}, '', '/checkout');
+            setCurrentPath('/checkout');
+            setCurrentTab('checkout');
+          } else if (userIsAdmin) {
             setIsAdmin(true);
             setIsAdminLoggedIn(true);
             navigateToAdmin();
           } else {
-            navigateToAccount();
+            setUserProfile(profile);
+            setIsEmailVerified(true);
+            navigateToDashboard();
           }
         }}
         onReturnToSite={exitAdmin}
+        onOpenCustomPage={handleOpenCustomPage}
+        onSwitchRouteMode={(nextMode) =>
+          nextMode === 'register' ? navigateToRegister() : navigateToLogin()
+        }
       />
     );
   }
@@ -324,10 +460,10 @@ export default function App() {
               </p>
               <div className="pt-2 flex flex-col gap-2">
                 <button
-                  onClick={navigateToAccount}
+                  onClick={navigateToDashboard}
                   className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
                 >
-                  Go to My Account
+                  Go to User Dashboard
                 </button>
                 <button
                   onClick={exitAdmin}
@@ -401,9 +537,12 @@ export default function App() {
         onRequestProject={handleOpenGeneralInquiry}
         onOpenLogin={navigateToLogin}
         onOpenRegister={navigateToRegister}
-        onOpenAccount={navigateToAccount}
+        onOpenDashboard={navigateToDashboard}
+        onOpenAccount={navigateToDashboard}
         onOpenAdminCMS={navigateToAdmin}
         onLogout={handleLogout}
+        onOpenCart={() => setCartDrawerOpen(true)}
+        cartCount={cartItems.reduce((sum, i) => sum + i.quantity, 0)}
         currentUser={currentUser}
         userProfile={userProfile}
         isAdmin={isAdmin}
@@ -427,6 +566,56 @@ export default function App() {
               onViewDetails={(proj) => setSelectedProjectDetail(proj)}
               onLaunchDemo={(proj) => setSimulatorProject(proj)}
               onRequestSimilar={handleOpenProjectInquiry}
+            />
+          </>
+        )}
+
+        {currentTab === 'products' && (
+          <>
+            <SEOHead
+              title={`Digital Products | ${cms.identity.companyName}`}
+              description="Browse TesfayeTech digital products, software templates, and enterprise toolkits with verified PayPal checkout."
+              canonicalPath="/products"
+              breadcrumbs={[
+                { name: 'Home', url: '/' },
+                { name: 'Products', url: '/products' },
+              ]}
+            />
+            <ProductsView
+              products={digitalProducts}
+              loading={productsLoading}
+              onBuyNow={handleBuyNow}
+              onAddToCart={handleAddToCart}
+              initialProductSlug={activeProductSlug}
+            />
+          </>
+        )}
+
+        {currentTab === 'checkout' && (
+          <>
+            <SEOHead
+              title={`Checkout | ${cms.identity.companyName}`}
+              description="Secure PayPal checkout for TesfayeTech digital products."
+              canonicalPath="/checkout"
+            />
+            <CheckoutView
+              currentUser={currentUser}
+              userProfile={userProfile}
+              isEmailVerified={isEmailVerified}
+              isAdmin={isAdmin}
+              cartItems={cartItems}
+              products={digitalProducts}
+              onClearCart={() => setCartItems([])}
+              onNavigateProducts={() => handleSelectTab('products')}
+              onNavigateLogin={() => {
+                setPostAuthRedirectPath('/checkout');
+                navigateToLogin();
+              }}
+              onNavigateRegister={() => {
+                setPostAuthRedirectPath('/checkout');
+                navigateToRegister();
+              }}
+              onNavigateDashboard={navigateToDashboard}
             />
           </>
         )}
@@ -608,9 +797,14 @@ export default function App() {
           </>
         )}
 
-        {/* My Account Protected View */}
-        {currentTab === 'account' && (
-          currentUser ? (
+        {/* User Dashboard Protected View (Strictly gated to Verified Users & Admins) */}
+        {(currentTab === 'dashboard' || currentTab === 'account') && (
+          authChecking ? (
+            <div className="py-24 flex flex-col items-center justify-center text-slate-500 text-xs gap-3">
+              <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              <p className="font-medium">Verifying your session...</p>
+            </div>
+          ) : currentUser && (isEmailVerified || currentUser.emailVerified || isAdmin) ? (
             <AccountView
               user={currentUser}
               profile={userProfile}
@@ -623,17 +817,29 @@ export default function App() {
             />
           ) : (
             <div className="py-20 text-center max-w-md mx-auto px-4">
-              <Shield className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-              <h2 className="text-xl font-bold text-slate-900">Sign in to Access Account</h2>
-              <p className="text-xs text-slate-500 mt-1 mb-4">
-                Please log in or register to view your verified profile and project management details.
+              <div className="w-14 h-14 rounded-2xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center mx-auto mb-4">
+                <Shield className="w-7 h-7" />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900">Sign In Required</h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1.5 mb-6 leading-relaxed">
+                Access to the User Dashboard is restricted to authenticated accounts with a verified email address.
               </p>
-              <button
-                onClick={navigateToLogin}
-                className="px-5 py-2.5 bg-blue-600 text-white text-xs font-semibold rounded-xl shadow-sm hover:bg-blue-700 cursor-pointer"
-              >
-                Go to Login
-              </button>
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={navigateToLogin}
+                  className="px-5 py-2.5 bg-blue-600 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-xs hover:bg-blue-700 cursor-pointer"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={navigateToRegister}
+                  className="px-5 py-2.5 bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl hover:bg-slate-50 cursor-pointer"
+                >
+                  Create Account
+                </button>
+              </div>
             </div>
           )
         )}
@@ -710,6 +916,26 @@ export default function App() {
           }}
         />
       )}
+
+      {/* 4. Slide-over Shopping Cart Drawer */}
+      <CartDrawer
+        isOpen={cartDrawerOpen}
+        onClose={() => setCartDrawerOpen(false)}
+        cartItems={cartItems}
+        products={digitalProducts}
+        onUpdateQuantity={(productId, qty) => {
+          setCartItems((prev) =>
+            prev.map((item) =>
+              item.productId === productId ? { ...item, quantity: qty } : item
+            )
+          );
+        }}
+        onRemoveItem={(productId) => {
+          setCartItems((prev) => prev.filter((item) => item.productId !== productId));
+        }}
+        onClearCart={() => setCartItems([])}
+        onCheckout={handleProceedToCheckout}
+      />
 
     </div>
   );

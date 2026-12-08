@@ -1983,11 +1983,36 @@
     ]
   },
   "adminAccount": {
-    "email": "tesfayeteklufeyissa@gmail.com",
-    "passwordHash": "f8f7976c618123dd46a5b049d19c7e921650c8a2319a6d37e744c3f81c6fa27d",
-    "salt": "ba285a37b33e525c5059015ff7387a59",
+    "email": "contactesfaye@gmail.com",
+    "passwordHash": "b02b4621d653c603c89cbc5a83af403520454b732c773ea07ec1dc47a7b8bc02",
+    "salt": "8aa53d5b2ae155587f9e25b543bfe049",
     "isEmailVerified": true,
     "failedLoginAttempts": 0,
     "lockoutUntil": null
+  },
+  "products": [],
+  "orders": [],
+  "payments": [],
+  "paymentLogs": [
+    {
+      "logId": "plog-1796686935594-40a1da",
+      "timestamp": "2026-12-07T23:42:15.595Z",
+      "eventType": "WEBHOOK_REJECTED",
+      "status": "ERROR",
+      "message": "PayPal webhook rejected: missing webhook signature headers or Webhook ID."
+    }
+  ],
+  "downloads": [],
+  "paypalConfig": {
+    "enabled": true,
+    "mode": "sandbox",
+    "merchantEmail": "contactesfaye@gmail.com",
+    "clientId": "",
+    "clientSecret": "",
+    "webhookId": "",
+    "webhookVerified": false,
+    "defaultCurrency": "USD",
+    "productionEligibilityConfirmed": false,
+    "updatedAt": "2026-12-07T23:42:13.545Z"
   }
 }

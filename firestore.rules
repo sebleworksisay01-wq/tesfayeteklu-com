@@ -3,12 +3,33 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     // -------------------------------------------------------------------------
-    // Global Authentication & Authorization Helpers
+    // Global Primitives, Authentication & Authorization Helpers
     // -------------------------------------------------------------------------
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
 
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     // Explicit check for the authorized administrator email addresses
@@ -39,35 +60,165 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 1. User Profiles & Role-Based Access Control (RBAC)
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+
+    function isValidUserFields(data) {
+      return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 40)) &&
+        (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+        (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 1024)) &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 32 &&
+        data.emailVerified is bool &&
+        data.accountStatus is string && data.accountStatus in ['pending_verification', 'active', 'suspended'] &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        data.lastLoginAt is string && data.lastLoginAt.size() <= 64;
+    }
+
+    function isValidUserCreate(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'emailVerified', 'accountStatus', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'displayName', 'email', 'phoneNumber', 'photoURL', 'avatarUrl', 'role', 'emailVerified', 'accountStatus', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        isValidUserFields(data) &&
+        data.uid == request.auth.uid &&
+        data.role == 'user' &&
+        data.emailVerified == request.auth.token.email_verified &&
+        (request.auth.token.email_verified == true || data.accountStatus == 'pending_verification');
+    }
+
+    function isValidUserUpdate(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'emailVerified', 'accountStatus', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'displayName', 'email', 'phoneNumber', 'photoURL', 'avatarUrl', 'role', 'emailVerified', 'accountStatus', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        isValidUserFields(data);
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['uid', 'action', 'description', 'timestamp']) &&
+        data.keys().hasOnly(['uid', 'action', 'description', 'timestamp']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 300 &&
+        data.timestamp is string && data.timestamp.size() <= 64;
+    }
+
+    function isValidDigitalProduct(data) {
+      return data.keys().hasAll(['productId', 'name', 'sku', 'category', 'shortDescription', 'price', 'currency', 'isPublished', 'isActive', 'isBuyEnabled']) &&
+        data.keys().hasOnly([
+          'id', 'productId', 'slug', 'name', 'sku', 'category', 'shortDescription', 'description',
+          'imagePath', 'imageUrl', 'filePath', 'fileName', 'fileSize', 'fileType',
+          'price', 'currency', 'version', 'tags', 'isPublished', 'isActive', 'isBuyEnabled',
+          'purchaseCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 80 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.shortDescription is string && data.shortDescription.size() <= 600 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 10000)) &&
+        data.price is number && data.price > 0 && data.price <= 1000000 &&
+        data.currency is string && data.currency in ['USD', 'EUR', 'GBP', 'CAD', 'AUD'] &&
+        data.isPublished is bool &&
+        data.isActive is bool &&
+        data.isBuyEnabled is bool &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 20 && (data.tags.size() == 0 || data.tags[0] is string)));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['orderId', 'userId', 'customerName', 'customerEmail', 'productId', 'productName', 'quantity', 'unitPrice', 'totalAmount', 'currency', 'paypalOrderId', 'paymentStatus', 'orderStatus', 'purchasedAt']) &&
+        data.keys().hasOnly([
+          'orderId', 'userId', 'customerName', 'customerEmail', 'productId', 'productName',
+          'productImageUrl', 'items', 'quantity', 'unitPrice', 'totalAmount', 'currency',
+          'paypalOrderId', 'paypalCaptureId', 'paypalRefundId', 'paypalPayerEmail',
+          'paymentStatus', 'orderStatus', 'environment', 'purchasedAt', 'updatedAt', 'refundedAt'
+        ]) &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 150 &&
+        data.totalAmount is number && data.totalAmount > 0 &&
+        data.currency is string && data.currency.size() == 3 &&
+        data.paymentStatus is string && data.paymentStatus in ['Pending', 'Paid', 'Failed', 'Cancelled', 'Refunded'] &&
+        data.orderStatus is string && data.orderStatus in ['Created', 'Processing', 'Completed', 'Cancelled', 'Failed', 'Refunded'] &&
+        (!('items' in data) || (data.items is list && data.items.size() <= 50));
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['paymentId', 'orderId', 'userId', 'customerEmail', 'provider', 'environment', 'paypalOrderId', 'amount', 'currency', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'paymentId', 'orderId', 'userId', 'customerName', 'customerEmail', 'provider',
+          'environment', 'paypalOrderId', 'paypalCaptureId', 'paypalRefundId',
+          'amount', 'currency', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.paymentId is string && data.paymentId.size() >= 1 && data.paymentId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.amount is number && data.amount > 0 &&
+        data.status is string && data.status in ['Pending', 'Paid', 'Failed', 'Cancelled', 'Refunded'];
+    }
+
+    function isValidDownload(data) {
+      return data.keys().hasAll(['downloadId', 'orderId', 'userId', 'productId', 'downloadedAt']) &&
+        data.keys().hasOnly(['downloadId', 'orderId', 'userId', 'productId', 'productName', 'fileName', 'downloadedAt']) &&
+        data.downloadId is string && data.downloadId.size() >= 1 && data.downloadId.size() <= 128 &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. User Profiles, Recent Activity & Role-Based Access Control (RBAC)
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      // Users can only read their own profile; Admins can read all profiles
-      allow read: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+      // Users can only read their own profile; Admins can list and read all profiles
+      allow get: if (isSignedIn() && isValidId(userId) && request.auth.uid == userId) || isAdmin();
+      allow list: if isAdmin();
 
-      // Users can register their own initial profile as 'User', but cannot self-assign 'Administrator'
-      // Authorized admin emails and admins can create admin profiles
-      allow create: if isSignedIn() && (
-        isAdmin() ||
-        (request.auth.uid == userId && (
-          !request.resource.data.keys().hasAny(['role', 'isAdmin']) ||
-          request.resource.data.role == 'User' ||
-          isAuthorizedAdminEmail()
-        ))
+      // Public registration strictly enforces role == 'user', matching uid, and auth email_verified claim
+      allow create: if isAdmin() || (
+        isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserCreate(incoming())
       );
 
-      // Ordinary users cannot modify their own role or isAdmin privilege
-      allow update: if isSignedIn() && (
-        isAdmin() ||
-        (request.auth.uid == userId &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin']))
+      // Users can update only their own allowed profile fields; role, uid, and createdAt are immutable
+      // emailVerified and accountStatus='active' require verified Firebase Auth token claim
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserUpdate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'displayName', 'phoneNumber', 'photoURL', 'avatarUrl',
+          'email', 'emailVerified', 'accountStatus', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        incoming().emailVerified == request.auth.token.email_verified &&
+        (
+          incoming().accountStatus == existing().accountStatus ||
+          (existing().accountStatus != 'suspended' && incoming().accountStatus == 'active' && request.auth.token.email_verified == true)
+        )
       );
 
       // Only administrators can delete user profile documents
       allow delete: if isAdmin();
 
-      match /{document=**} {
-        allow read, write: if (isSignedIn() && request.auth.uid == userId) || isAdmin();
+      // Recent Account Activity Subcollection (Verified Owner Read/List, Owner/Admin Create)
+      match /activities/{activityId} {
+        allow get: if (isVerifiedUser() && isValidId(userId) && isValidId(activityId) && request.auth.uid == userId) || isAdmin();
+        allow list: if (isVerifiedUser() && request.auth.uid == userId) || isAdmin();
+        allow create: if isAdmin() || (
+          isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(activityId) &&
+          request.auth.uid == userId &&
+          isValidActivity(incoming())
+        );
+        allow update, delete: if isAdmin();
       }
     }
 
@@ -77,7 +228,52 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 2. CMS Published Collections (Public Read when Published, Admin Full Access)
+    // 2. Digital Products, Orders, Payments & Downloads
+    // -------------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if (isValidId(productId) && resource != null && resource.data.isPublished == true && resource.data.isActive == true) || isAdmin();
+      allow list: if (resource.data.isPublished == true && resource.data.isActive == true) || isAdmin();
+      allow create: if isAdmin() && isValidId(productId) && isValidDigitalProduct(incoming());
+      allow update: if isAdmin() && isValidId(productId) && isValidDigitalProduct(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /orders/{orderId} {
+      allow get: if (isVerifiedUser() && isValidId(orderId) && resource != null && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAdmin() && isValidId(orderId) && isValidOrder(incoming());
+      allow update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming());
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /payments/{paymentId} {
+      allow get: if (isVerifiedUser() && isValidId(paymentId) && resource != null && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAdmin() && isValidId(paymentId) && isValidPayment(incoming());
+      allow update: if isAdmin() && isValidId(paymentId) && isValidPayment(incoming());
+      allow delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    match /paymentLogs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /downloads/{downloadId} {
+      allow get: if (isVerifiedUser() && isValidId(downloadId) && resource != null && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (isVerifiedUser() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAdmin() && isValidId(downloadId) && isValidDownload(incoming());
+      allow update: if isAdmin() && isValidId(downloadId) && isValidDownload(incoming());
+      allow delete: if isAdmin() && isValidId(downloadId);
+    }
+
+    match /paypalConfig/{configId} {
+      // Only 'public' doc (non-secret client settings) is readable publicly; all admin writes & secret docs locked to Admin
+      allow get: if (isValidId(configId) && configId == 'public') || isAdmin();
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. CMS Published Collections (Public Read when Published, Admin Full Access)
     // -------------------------------------------------------------------------
     match /projects/{projectId} {
       allow read: if (resource != null && resource.data.published == true) || isAdmin();
@@ -115,7 +311,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Centralized Website Configuration & SEO Settings (Public Read, Admin Write)
+    // 4. Centralized Website Configuration & SEO Settings (Public Read, Admin Write)
     // -------------------------------------------------------------------------
     match /siteSettings/{settingId} {
       allow read: if true;
@@ -148,7 +344,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Inquiries & Contact Messages (Public Submit, Admin Manage)
+    // 5. Inquiries & Contact Messages (Public Submit, Admin Manage)
     // -------------------------------------------------------------------------
     match /inquiries/{inquiryId} {
       allow create: if true;
@@ -156,7 +352,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 5. Protected Administrative Collections (Strict Admin-Only)
+    // 6. Protected Administrative Collections (Strict Admin-Only)
     // -------------------------------------------------------------------------
     match /contentRevisions/{revisionId} {
       allow read, write: if isAdmin();
