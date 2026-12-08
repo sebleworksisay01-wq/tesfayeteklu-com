@@ -82,5 +82,23 @@ service firebase.storage {
     match /digital-products/{allPaths=**} {
       allow read, write: if isAdmin();
     }
+
+    // 7. Verified Customer Project Request Attachments (Owner & Admin Read, Verified Owner Write, Admin Delete)
+    function isValidAttachmentType() {
+      return request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)')
+        || request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('application/zip')
+        || request.resource.contentType.matches('application/x-zip-compressed')
+        || request.resource.contentType.matches('application/msword')
+        || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.*')
+        || request.resource.contentType.matches('application/vnd.ms-(excel|powerpoint)')
+        || request.resource.contentType.matches('text/(plain|csv)');
+    }
+
+    match /project-attachments/{userId}/{fileName} {
+      allow read: if isVerifiedOwner(userId) || isAdmin();
+      allow create, update: if (isVerifiedOwner(userId) || isAdmin()) && isValidAttachmentType() && isUnderMaxSize();
+      allow delete: if isAdmin();
+    }
   }
 }

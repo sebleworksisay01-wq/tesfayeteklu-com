@@ -343,6 +343,55 @@
         "defaultCurrency": { "type": "string", "maxLength": 10 }
       },
       "required": ["enabled", "mode", "merchantEmail", "defaultCurrency"]
+    },
+    "ProjectRequest": {
+      "title": "ProjectRequest",
+      "description": "Authenticated customer project request submission with optional attachment and administrator workflow status.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 150 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "companyName": { "type": "string", "maxLength": 150 },
+        "projectTitle": { "type": "string", "maxLength": 200 },
+        "serviceCategory": { "type": "string", "maxLength": 120 },
+        "projectDescription": { "type": "string", "maxLength": 5000 },
+        "budget": { "type": "string", "maxLength": 80 },
+        "preferredStartDate": { "type": "string", "maxLength": 64 },
+        "expectedCompletionDate": { "type": "string", "maxLength": 64 },
+        "additionalRequirements": { "type": "string", "maxLength": 3000 },
+        "relatedProjectId": { "type": "string", "maxLength": 128 },
+        "attachmentUrl": { "type": "string", "maxLength": 1024 },
+        "attachmentName": { "type": "string", "maxLength": 256 },
+        "attachmentPath": { "type": "string", "maxLength": 512 },
+        "attachmentSize": { "type": "number" },
+        "attachmentType": { "type": "string", "maxLength": 150 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Under Review", "Approved", "In Progress", "Completed", "Rejected"]
+        },
+        "adminResponse": { "type": "string", "maxLength": 3000 },
+        "adminComments": { "type": "array" },
+        "reviewedBy": { "type": "string", "maxLength": 150 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "requestId",
+        "userId",
+        "customerName",
+        "customerEmail",
+        "projectTitle",
+        "serviceCategory",
+        "projectDescription",
+        "budget",
+        "status",
+        "submittedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -409,6 +458,10 @@
     "/inquiries/{inquiryId}": {
       "schema": "Inquiry",
       "description": "Prospective client leads and project requests."
+    },
+    "/projectRequests/{requestId}": {
+      "schema": "ProjectRequest",
+      "description": "Authenticated customer project requests scoped to owning verified user and administrator."
     },
     "/adminUsers/{userId}": {
       "schema": "UserProfile",

@@ -25,6 +25,8 @@ interface AuthPageProps {
   onOpenCustomPage?: (slug: string) => void;
   onSwitchRouteMode?: (mode: 'login' | 'register') => void;
   verificationCode?: string | null;
+  authNotice?: string | null;
+  preservedContext?: string | null;
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
@@ -35,6 +37,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onOpenCustomPage,
   onSwitchRouteMode,
   verificationCode,
+  authNotice,
+  preservedContext,
 }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'verify-required'>(initialMode);
 
@@ -415,6 +419,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       {/* Main Form Container */}
       <main className="flex-1 flex items-center justify-center p-4 sm:p-6 my-auto">
         <div className="w-full max-w-[480px]">
+
+          {/* Required Auth Redirect Banner (e.g. from Request a Project) */}
+          {authNotice && mode !== 'verify-required' && (
+            <div className="mb-4 p-4 rounded-2xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-slate-900">{authNotice}</div>
+                {preservedContext && (
+                  <p className="text-2xs text-slate-600 leading-relaxed">
+                    Selected scope preserved: <strong className="text-slate-900">{preservedContext}</strong>. After signing in with a verified email, you will continue directly to the project request form.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* In-App Verification Code Banner */}
           {verifyingCode && (

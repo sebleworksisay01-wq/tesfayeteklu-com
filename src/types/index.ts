@@ -265,3 +265,48 @@ export interface PayPalAdminConfig extends PayPalPublicConfig {
   lastVerifiedAt?: string;
   updatedAt?: string;
 }
+
+export type ProjectRequestStatus =
+  | 'Pending'
+  | 'Under Review'
+  | 'Approved'
+  | 'In Progress'
+  | 'Completed'
+  | 'Rejected';
+
+export interface ProjectRequestComment {
+  id: string;
+  author: string;
+  text: string;
+  date: string;
+}
+
+export interface ProjectRequest {
+  requestId: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  companyName?: string;
+  projectTitle: string;
+  serviceCategory: string;
+  projectDescription: string;
+  budget: string;
+  preferredStartDate?: string;
+  expectedCompletionDate?: string;
+  additionalRequirements?: string;
+  relatedProjectId?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentPath?: string;
+  attachmentSize?: number;
+  attachmentType?: string;
+  status: ProjectRequestStatus;
+  adminResponse?: string;
+  adminComments?: ProjectRequestComment[];
+  reviewedBy?: string;
+  reviewedAt?: string;
+  submittedAt: string;
+  updatedAt: string;
+}
+

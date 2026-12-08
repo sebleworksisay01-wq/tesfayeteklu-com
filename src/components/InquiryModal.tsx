@@ -1,249 +1,439 @@
-import React, { useState, useEffect } from 'react';
-import { Project } from '../types';
-import { submitInquiry } from '../services/api';
-import { X, CheckCircle, Send, AlertCircle, Sparkles } from 'lucide-react';
-import { INDUSTRIES_LIST } from '../data/seedData';
+import React, { useState, useEffect, useRef } from 'react';
+import { User } from 'firebase/auth';
+import { Project, UserProfile } from '../types';
+import { ManagedService } from '../types/cms';
+import {
+  createFirestoreProjectRequest,
+  uploadProjectAttachment,
+  validateProjectAttachmentFile,
+  logUserActivity,
+} from '../services/api';
+import {
+  X, CheckCircle2, Send, AlertCircle, Upload, FileText,
+  Trash2, Shield, ArrowRight, Loader2, Calendar, Paperclip,
+} from 'lucide-react';
 
 interface InquiryModalProps {
   isOpen: boolean;
   onClose: () => void;
   prefillProject?: Project | null;
   prefillService?: string;
+  currentUser?: User | null;
+  userProfile?: UserProfile | null;
+  isEmailVerified?: boolean;
+  isAdmin?: boolean;
+  services?: ManagedService[];
+  onRequireAuth?: () => void;
+  onNavigateDashboard?: () => void;
   onSuccess?: () => void;
 }
+
+const DEFAULT_SERVICE_CATEGORIES = [
+  'Website Design & Development',
+  'Mobile Application Development',
+  'Web Application / ERP / CRM',
+  'Business Automation Systems',
+  'Cloud Architecture & Migration',
+  'UI/UX Product Design',
+  'Custom Software Solution',
+];
+
+const BUDGET_OPTIONS = [
+  '10,000 ETB - 50,000 ETB',
+  '50,000 ETB - 100,000 ETB',
+  '100,000 ETB - 250,000 ETB',
+  '250,000+ ETB (Enterprise)',
+  '$1,000 - $5,000 USD',
+  '$5,000 - $15,000 USD',
+  '$15,000+ USD (Enterprise)',
+  'To Be Discussed',
+];
 
 export const InquiryModal: React.FC<InquiryModalProps> = ({
   isOpen,
   onClose,
   prefillProject,
   prefillService,
-  onSuccess
+  currentUser,
+  userProfile,
+  isEmailVerified = false,
+  isAdmin = false,
+  services = [],
+  onRequireAuth,
+  onNavigateDashboard,
+  onSuccess,
 }) => {
-  const [fullName, setFullName] = useState('');
-  const [companyName, setCompanyName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [country, setCountry] = useState('United States');
-  const [solutionType, setSolutionType] = useState('Web Application Development');
-  const [industry, setIndustry] = useState('Professional and Consulting Services');
+  const [projectTitle, setProjectTitle] = useState('');
+  const [serviceCategory, setServiceCategory] = useState(DEFAULT_SERVICE_CATEGORIES[0]);
   const [projectDescription, setProjectDescription] = useState('');
-  const [requiredFeatures, setRequiredFeatures] = useState('');
-  const [budgetRange, setBudgetRange] = useState('10,000 ETB - 50,000 ETB');
+  const [budget, setBudget] = useState(BUDGET_OPTIONS[0]);
+  const [preferredStartDate, setPreferredStartDate] = useState('');
   const [expectedCompletionDate, setExpectedCompletionDate] = useState('');
-  const [preferredContactMethod, setPreferredContactMethod] = useState<'Email' | 'Phone' | 'WhatsApp' | 'Video Call'>('Email');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [companyName, setCompanyName] = useState('');
+  const [additionalRequirements, setAdditionalRequirements] = useState('');
+
+  // Attachment state
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successData, setSuccessData] = useState<{ message: string; inquiryId: string } | null>(null);
+  const [successData, setSuccessData] = useState<{ requestId: string; projectTitle: string } | null>(null);
 
-  useEffect(() => {
-    if (prefillProject) {
-      setSolutionType(prefillProject.solutionType);
-      if (prefillProject.industries && prefillProject.industries.length > 0) {
-        setIndustry(prefillProject.industries[0]);
-      }
-      setProjectDescription(`We are interested in a customized solution similar to "${prefillProject.name}". Our requirements include adapted workflows for our team.`);
-      setRequiredFeatures(prefillProject.keyFeatures.slice(0, 3).join(', '));
-    } else if (prefillService) {
-      setSolutionType('Custom Solution');
-      setProjectDescription(`Requesting formal quotation and feasibility discovery for ${prefillService}.`);
+  const isAuthorizedForSubmission = Boolean(
+    currentUser && (isEmailVerified || currentUser.emailVerified || isAdmin)
+  );
+
+  // Build dynamic service category options combining CMS services + defaults
+  const serviceCategoryOptions = React.useMemo(() => {
+    const publishedTitles = services
+      .filter((s) => s.published !== false && s.title?.trim())
+      .map((s) => s.title.trim());
+    const merged = [...publishedTitles, ...DEFAULT_SERVICE_CATEGORIES];
+    if (prefillService?.trim()) {
+      merged.unshift(prefillService.trim());
     }
-  }, [prefillProject, prefillService, isOpen]);
+    if (prefillProject?.solutionType?.trim()) {
+      merged.unshift(prefillProject.solutionType.trim());
+    }
+    return Array.from(new Set(merged));
+  }, [services, prefillService, prefillProject]);
+
+  // Auto-populate user contact fields & prefill service/project context when opened
+  useEffect(() => {
+    if (!isOpen) return;
+    setError(null);
+
+    if (currentUser) {
+      setCustomerName(
+        userProfile?.fullName || currentUser.displayName || currentUser.email?.split('@')[0] || ''
+      );
+      setCustomerEmail(userProfile?.email || currentUser.email || '');
+      setCustomerPhone(userProfile?.phoneNumber || '');
+    }
+
+    if (prefillProject) {
+      setProjectTitle(`Custom Solution: ${prefillProject.name}`);
+      setServiceCategory(prefillProject.solutionType || serviceCategoryOptions[0]);
+      setProjectDescription(
+        `We would like to request a customized solution similar to "${prefillProject.name}" tailored for our organization.`
+      );
+      if (prefillProject.keyFeatures?.length) {
+        setAdditionalRequirements(`Key capabilities of interest: ${prefillProject.keyFeatures.slice(0, 4).join(', ')}`);
+      }
+    } else if (prefillService) {
+      setProjectTitle(`${prefillService} Project`);
+      setServiceCategory(prefillService);
+      setProjectDescription(
+        `Requesting project scoping, technical discovery, and proposal for ${prefillService}.`
+      );
+    } else {
+      setProjectTitle('');
+      setProjectDescription('');
+      setAdditionalRequirements('');
+      if (serviceCategoryOptions.length > 0) {
+        setServiceCategory(serviceCategoryOptions[0]);
+      }
+    }
+  }, [isOpen, prefillProject, prefillService, currentUser, userProfile, serviceCategoryOptions]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setError(null);
-
-    // Validation
-    if (!fullName.trim()) {
-      setError('Please provide your full name.');
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const validation = validateProjectAttachmentFile(file);
+    if (!validation.valid) {
+      setError(validation.error || 'Invalid attachment selected.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email.trim() || !emailRegex.test(email)) {
-      setError('Please provide a valid corporate or personal email address.');
-      return;
-    }
-    if (!projectDescription.trim()) {
-      setError('Please provide a brief description of your project objectives.');
-      return;
-    }
+    setSelectedFile(file);
+  };
 
-    setLoading(true);
-    try {
-      const res = await submitInquiry({
-        fullName,
-        companyName,
-        email,
-        phone,
-        country,
-        solutionType,
-        industry,
-        projectDescription,
-        requiredFeatures,
-        budgetRange,
-        expectedCompletionDate,
-        preferredContactMethod,
-        ...(prefillProject?.id ? { relatedProjectId: prefillProject.id } : {}),
-      });
-
-      setSuccessData({ message: res.message, inquiryId: res.inquiryId || `inq-${Date.now()}` });
-      if (onSuccess) onSuccess();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to submit inquiry';
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
+  const handleRemoveFile = () => {
+    setSelectedFile(null);
+    setUploadProgress(0);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleResetAndClose = () => {
     setSuccessData(null);
     setError(null);
+    setSelectedFile(null);
+    setUploadProgress(0);
     onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!isAuthorizedForSubmission || !currentUser) {
+      setError('Please register or sign in with a verified email address to request a project.');
+      return;
+    }
+
+    if (!projectTitle.trim() || projectTitle.trim().length < 2) {
+      setError('Please enter a descriptive Project Title.');
+      return;
+    }
+    if (!serviceCategory.trim()) {
+      setError('Please select a Service Category.');
+      return;
+    }
+    if (!projectDescription.trim() || projectDescription.trim().length < 10) {
+      setError('Please provide a Project Description (at least 10 characters).');
+      return;
+    }
+    if (!customerName.trim()) {
+      setError('Please provide a Contact Person name.');
+      return;
+    }
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!customerEmail.trim() || !emailRegex.test(customerEmail.trim())) {
+      setError('Please provide a valid Email Address.');
+      return;
+    }
+    if (
+      preferredStartDate &&
+      expectedCompletionDate &&
+      new Date(expectedCompletionDate) < new Date(preferredStartDate)
+    ) {
+      setError('Expected Completion Date cannot be earlier than Preferred Start Date.');
+      return;
+    }
+
+    setLoading(true);
+    setUploadProgress(0);
+
+    try {
+      const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      let attachmentMeta: {
+        attachmentUrl?: string;
+        attachmentName?: string;
+        attachmentPath?: string;
+        attachmentSize?: number;
+        attachmentType?: string;
+      } = {};
+
+      if (selectedFile) {
+        const uploaded = await uploadProjectAttachment(
+          currentUser.uid,
+          requestId,
+          selectedFile,
+          (pct) => setUploadProgress(pct)
+        );
+        attachmentMeta = {
+          attachmentUrl: uploaded.downloadUrl,
+          attachmentName: uploaded.fileName,
+          attachmentPath: uploaded.storagePath,
+          attachmentSize: uploaded.fileSize,
+          attachmentType: uploaded.contentType,
+        };
+      }
+
+      const created = await createFirestoreProjectRequest({
+        requestId,
+        customerName: customerName.trim(),
+        customerEmail: customerEmail.trim(),
+        customerPhone: customerPhone.trim(),
+        companyName: companyName.trim(),
+        projectTitle: projectTitle.trim(),
+        serviceCategory: serviceCategory.trim(),
+        projectDescription: projectDescription.trim(),
+        budget,
+        preferredStartDate,
+        expectedCompletionDate,
+        additionalRequirements: additionalRequirements.trim(),
+        relatedProjectId: prefillProject?.id,
+        ...attachmentMeta,
+      });
+
+      // Non-blocking email alert & activity logging
+      logUserActivity(
+        currentUser.uid,
+        'Project Request Submitted',
+        `Submitted project request "${created.projectTitle}" (${created.requestId})`
+      ).catch(() => {});
+
+      fetch('/api/project-inquiry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: customerName.trim(),
+          companyName: companyName.trim(),
+          email: customerEmail.trim(),
+          phone: customerPhone.trim(),
+          solutionType: serviceCategory.trim(),
+          projectDescription: `[${created.requestId}] ${projectTitle.trim()} — ${projectDescription.trim()}`,
+          requiredFeatures: additionalRequirements.trim(),
+          budgetRange: budget,
+          expectedCompletionDate,
+          preferredContactMethod: 'Email',
+        }),
+      }).catch(() => {});
+
+      setSuccessData({
+        requestId: created.requestId,
+        projectTitle: created.projectTitle,
+      });
+      setSelectedFile(null);
+      setUploadProgress(0);
+      if (onSuccess) onSuccess();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit your project request. Please try again.'
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-200 overflow-hidden my-8">
-        
         {/* Modal Header */}
-        <div className="bg-slate-900 text-white px-6 py-5 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-blue-400">TesfayeTech Solutions</span>
-            <h2 className="text-xl font-bold tracking-tight mt-0.5">
-              {prefillProject ? `Request Customization: ${prefillProject.name}` : 'Request a Project Consultation'}
+        <div className="bg-slate-900 text-white px-6 py-5 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <span className="text-xs font-semibold uppercase tracking-wider text-blue-400">
+              TesfayeTech Client Portal
+            </span>
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight mt-0.5 truncate">
+              {prefillProject
+                ? `Request Customization: ${prefillProject.name}`
+                : prefillService
+                  ? `Request Project: ${prefillService}`
+                  : 'Request a Project'}
             </h2>
           </div>
           <button
+            type="button"
             onClick={handleResetAndClose}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+            aria-label="Close modal"
+            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 md:p-8 max-h-[75vh] overflow-y-auto">
-          {successData ? (
+        <div className="p-6 md:p-8 max-h-[78vh] overflow-y-auto">
+          {!isAuthorizedForSubmission ? (
+            /* Defense-in-depth auth gate if rendered without verified session */
+            <div className="py-8 text-center space-y-4">
+              <div className="w-14 h-14 bg-blue-50 border border-blue-200 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
+                <Shield className="w-7 h-7" />
+              </div>
+              <h3 className="text-xl font-bold text-slate-900">Account Sign-In Required</h3>
+              <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                Please register or sign in to request a project. Verified accounts let you track request status updates and receive responses directly in your dashboard.
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleResetAndClose();
+                    onRequireAuth?.();
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold rounded-xl cursor-pointer"
+                >
+                  <span>Sign In or Register</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetAndClose}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : successData ? (
+            /* Submission Confirmation State */
             <div className="text-center py-8 space-y-4">
               <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
-                <CheckCircle className="w-9 h-9" />
+                <CheckCircle2 className="w-9 h-9" />
               </div>
-              <h3 className="text-2xl font-bold text-slate-900">Inquiry Logged Successfully</h3>
+              <h3 className="text-2xl font-bold text-slate-900">Project Request Submitted</h3>
               <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-                {successData.message}
+                Your request for <strong className="text-slate-900">{successData.projectTitle}</strong> has been saved to your account with status <strong className="text-amber-700">Pending</strong>. Our engineering team will review it shortly.
               </p>
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 max-w-sm mx-auto font-mono">
-                Tracking Reference: {successData.inquiryId}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 max-w-sm mx-auto font-mono">
+                Request Reference: <strong className="text-slate-900">{successData.requestId}</strong>
               </div>
-              <div className="pt-4">
+              <div className="pt-4 flex flex-wrap items-center justify-center gap-3">
+                {onNavigateDashboard && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleResetAndClose();
+                      onNavigateDashboard();
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                  >
+                    <span>Track in My Dashboard</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
+                  type="button"
                   onClick={handleResetAndClose}
-                  className="px-6 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 transition-colors"
+                  className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                 >
-                  Return to Portfolio
+                  Done
                 </button>
               </div>
             </div>
           ) : (
+            /* Authenticated Project Request Form */
             <form onSubmit={handleSubmit} className="space-y-5">
               {error && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-xs text-red-700">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-700">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
                   <span>{error}</span>
                 </div>
               )}
 
-              {/* Row 1: Full Name & Company */}
+              {/* Project Title & Service Category */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Full Name <span className="text-red-500">*</span>
+                    Project Title <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Samuel Yohannes"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    maxLength={200}
+                    placeholder="e.g. Enterprise Client Portal Redesign"
+                    value={projectTitle}
+                    onChange={(e) => setProjectTitle(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Company / Organization
+                    Service Category <span className="text-red-500">*</span>
                   </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Apex Logistics Group"
-                    value={companyName}
-                    onChange={(e) => setCompanyName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                  />
-                </div>
-              </div>
-
-              {/* Row 2: Email & Phone */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Email Address <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="email"
+                  <select
                     required
-                    placeholder="name@company.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Phone / WhatsApp Number
-                  </label>
-                  <input
-                    type="tel"
-                    placeholder="+1 555 123 4567"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                  />
-                </div>
-              </div>
-
-              {/* Row 3: Solution Type & Industry */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Solution Category
-                  </label>
-                  <select
-                    value={solutionType}
-                    onChange={(e) => setSolutionType(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    value={serviceCategory}
+                    onChange={(e) => setServiceCategory(e.target.value)}
+                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                   >
-                    <option value="Website Design">Website Design & Development</option>
-                    <option value="Mobile Application Development">Mobile Application (iOS / Android)</option>
-                    <option value="Web Application Development">Web Application / ERP / CRM</option>
-                    <option value="Business Automation Systems">Business Automation Systems</option>
-                    <option value="UI/UX Product Design">UI/UX Product Design</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Business Industry
-                  </label>
-                  <select
-                    value={industry}
-                    onChange={(e) => setIndustry(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                  >
-                    {INDUSTRIES_LIST.map((ind) => (
-                      <option key={ind} value={ind}>{ind}</option>
+                    {serviceCategoryOptions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -252,104 +442,234 @@ export const InquiryModal: React.FC<InquiryModalProps> = ({
               {/* Project Description */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Project Description & Key Objectives <span className="text-red-500">*</span>
+                  Project Description <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   required
                   rows={3}
-                  placeholder="Describe your current operations, user audience, pain points, or target requirements..."
+                  maxLength={5000}
+                  placeholder="Describe your objectives, target users, core workflows, and desired outcomes..."
                   value={projectDescription}
                   onChange={(e) => setProjectDescription(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               </div>
 
-              {/* Required Features */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Specific Features or Third-Party Integrations
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Telehealth video, Stripe & Telebirr payments, multi-branch inventory, push alerts"
-                  value={requiredFeatures}
-                  onChange={(e) => setRequiredFeatures(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                />
-              </div>
-
-              {/* Budget Range & Timeline */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Expected Budget & Dates */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Target Budget Range
+                    Expected Budget <span className="text-red-500">*</span>
                   </label>
                   <select
-                    value={budgetRange}
-                    onChange={(e) => setBudgetRange(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    required
+                    value={budget}
+                    onChange={(e) => setBudget(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                   >
-                    <option value="10,000 ETB - 50,000 ETB">10,000 ETB - 50,000 ETB</option>
-                    <option value="50,000 ETB - 100,000 ETB">50,000 ETB - 100,000 ETB</option>
-                    <option value="100,000 ETB - 150,000 ETB">100,000 ETB - 150,000 ETB</option>
+                    {BUDGET_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Target Launch Date
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Preferred Start Date</span>
+                    </span>
+                  </label>
+                  <input
+                    type="date"
+                    value={preferredStartDate}
+                    onChange={(e) => setPreferredStartDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Expected Completion
                   </label>
                   <input
                     type="date"
                     value={expectedCompletionDate}
                     onChange={(e) => setExpectedCompletionDate(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                   />
                 </div>
               </div>
 
-              {/* Preferred Contact Method */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Preferred Follow-up Channel
-                </label>
-                <div className="grid grid-cols-4 gap-2">
-                  {(['Email', 'Phone', 'WhatsApp', 'Video Call'] as const).map((method) => (
-                    <button
-                      key={method}
-                      type="button"
-                      onClick={() => setPreferredContactMethod(method)}
-                      className={`py-2 text-xs font-medium rounded-lg border transition-colors ${
-                        preferredContactMethod === method
-                          ? 'border-blue-600 bg-blue-50 text-blue-700 font-semibold'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {method}
-                    </button>
-                  ))}
+              {/* Contact Person, Phone, Email */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-4">
+                <div className="text-2xs font-bold uppercase tracking-wider text-slate-500">
+                  Verified Contact Details
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Contact Person <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Full Name"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Phone Number
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={40}
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="+251 911 234 567"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Email Address <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      maxLength={150}
+                      value={customerEmail}
+                      onChange={(e) => setCustomerEmail(e.target.value)}
+                      placeholder="name@company.com"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Company / Organization (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      value={companyName}
+                      onChange={(e) => setCompanyName(e.target.value)}
+                      placeholder="e.g. Horizon Logistics"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Submit CTA */}
+              {/* Additional Requirements */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Additional Requirements (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={3000}
+                  placeholder="Integrations, hosting preferences, compliance rules, or third-party APIs..."
+                  value={additionalRequirements}
+                  onChange={(e) => setAdditionalRequirements(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+
+              {/* Optional Attachment Upload */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Attachment Upload (Optional · Max 10 MB)
+                </label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt,.csv,.png,.jpg,.jpeg,.webp,.gif"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                {!selectedFile ? (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full p-4 border border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/40 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                        <Upload className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-800">
+                          Attach specification brief, wireframe, or RFP
+                        </div>
+                        <div className="text-2xs text-slate-500 truncate">
+                          PDF, Word, Excel, PowerPoint, ZIP, TXT, CSV, or Images
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-2xs font-semibold text-slate-700 shrink-0">
+                      Browse File
+                    </span>
+                  </button>
+                ) : (
+                  <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/60 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Paperclip className="w-4 h-4 text-blue-600 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 truncate">
+                          {selectedFile.name}
+                        </div>
+                        <div className="text-2xs text-slate-500 tabular-nums">
+                          {(selectedFile.size / 1024).toFixed(0)} KB
+                          {loading && uploadProgress > 0 && ` · Uploading ${uploadProgress}%`}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={handleRemoveFile}
+                      className="p-1.5 text-slate-500 hover:text-red-600 rounded-lg hover:bg-white transition-colors cursor-pointer disabled:opacity-50"
+                      title="Remove file"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Submit Actions */}
               <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={handleResetAndClose}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={loading}
-                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs font-semibold rounded-lg shadow-sm flex items-center gap-2 transition-all"
+                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-sm flex items-center gap-2 transition-all cursor-pointer"
                 >
                   {loading ? (
-                    <span>Submitting to Backend...</span>
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>
+                        {selectedFile && uploadProgress < 100
+                          ? `Uploading Attachment (${uploadProgress}%)...`
+                          : 'Submitting Request...'}
+                      </span>
+                    </>
                   ) : (
                     <>
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Submit Project Inquiry</span>
+                      <Send className="w-4 h-4" />
+                      <span>Submit Project Request</span>
                     </>
                   )}
                 </button>
@@ -357,7 +677,6 @@ export const InquiryModal: React.FC<InquiryModalProps> = ({
             </form>
           )}
         </div>
-
       </div>
     </div>
   );

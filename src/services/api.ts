@@ -45,6 +45,11 @@ import {
   saveFirestoreDigitalProduct,
   deleteFirestoreDigitalProduct,
   syncFirestorePayPalPublicConfig,
+  createFirestoreProjectRequest,
+  getCustomerProjectRequests,
+  getAllProjectRequestsAdmin,
+  updateProjectRequestAdmin,
+  deleteProjectRequestAdmin,
 } from './firestoreService';
 import {
   loginWithFirebase,
@@ -77,6 +82,8 @@ import {
   uploadProductCoverImage,
   uploadPrivateDigitalProductToStorage,
   validateDigitalProductFile,
+  uploadProjectAttachment,
+  validateProjectAttachmentFile,
   replaceStorageImage,
   deleteFileFromStorage,
   validateStorageFile,
@@ -104,6 +111,11 @@ export {
   saveFirestoreMediaItem,
   deleteFirestoreMediaItem,
   restoreContentRevision,
+  createFirestoreProjectRequest,
+  getCustomerProjectRequests,
+  getAllProjectRequestsAdmin,
+  updateProjectRequestAdmin,
+  deleteProjectRequestAdmin,
   loginWithFirebase,
   setupInitialAdminAccount,
   sendAdminPasswordReset,
@@ -131,6 +143,8 @@ export {
   uploadProductCoverImage,
   uploadPrivateDigitalProductToStorage,
   validateDigitalProductFile,
+  uploadProjectAttachment,
+  validateProjectAttachmentFile,
   replaceStorageImage,
   deleteFileFromStorage,
   validateStorageFile,
@@ -432,9 +446,9 @@ export async function submitInquiry(inquiryData: Record<string, unknown>): Promi
       throw new Error(serverResult.error || 'Failed to submit inquiry');
     }
 
-    // Mirror to Firestore for real-time CRM tracking if available
+    // Mirror to Firestore with identical ID for consistent CRM tracking
     try {
-      await submitFirestoreInquiry(cleanData);
+      await submitFirestoreInquiry(cleanData, serverResult.inquiryId);
     } catch (fsErr) {
       console.warn('Firestore mirror inquiry notice:', fsErr);
     }
@@ -457,35 +471,65 @@ export async function submitInquiry(inquiryData: Record<string, unknown>): Promi
 }
 
 export async function fetchInquiries(): Promise<Inquiry[]> {
+  let fsInquiries: Inquiry[] = [];
+  let fsSucceeded = false;
+
   try {
-    return await getFirestoreInquiries();
+    fsInquiries = await getFirestoreInquiries();
+    fsSucceeded = true;
   } catch {
+    fsSucceeded = false;
+  }
+
+  try {
     const res = await fetch('/api/inquiries', {
       headers: getHeaders(true),
     });
-    if (!res.ok) throw new Error('Failed to fetch inquiries');
-    return res.json();
+    if (res.ok) {
+      const apiInquiries: Inquiry[] = await res.json();
+      if (!fsSucceeded) return apiInquiries;
+      // Merge Express-only records (such as /api/contact messages) without duplicating Firestore IDs
+      const seenIds = new Set(fsInquiries.map((i) => i.id));
+      const merged = [...fsInquiries];
+      for (const item of apiInquiries) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          merged.push(item);
+        }
+      }
+      return merged.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    }
+  } catch {
+    // Ignore local Express fallback errors when Firestore succeeded
   }
+
+  if (fsSucceeded) return fsInquiries;
+  throw new Error('Failed to fetch inquiries');
 }
 
-export async function updateInquiry(id: string, payload: { status?: string; noteText?: string; noteAuthor?: string }): Promise<Inquiry> {
+export async function updateInquiry(
+  id: string,
+  payload: { status?: string; noteText?: string; noteAuthor?: string },
+  fallbackInquiry?: Inquiry
+): Promise<Inquiry> {
   try {
-    await updateFirestoreInquiry(id, payload);
+    const updated = await updateFirestoreInquiry(id, payload, fallbackInquiry);
+    fetch(`/api/inquiries/${id}`, {
+      method: 'PATCH',
+      headers: getHeaders(true),
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+    return updated;
+  } catch (fsErr) {
     const res = await fetch(`/api/inquiries/${id}`, {
       method: 'PATCH',
       headers: getHeaders(true),
       body: JSON.stringify(payload),
     });
     if (res.ok) return res.json();
-    return { id, status: (payload.status as any) || 'In Progress' } as Inquiry;
-  } catch {
-    const res = await fetch(`/api/inquiries/${id}`, {
-      method: 'PATCH',
-      headers: getHeaders(true),
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error('Failed to update inquiry');
-    return res.json();
+    throw new Error(fsErr instanceof Error ? fsErr.message : 'Failed to update inquiry');
   }
 }
 

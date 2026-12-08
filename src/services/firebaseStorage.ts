@@ -346,3 +346,101 @@ export async function replaceStorageImage(
 
   return result;
 }
+
+export const ALLOWED_PROJECT_ATTACHMENT_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.zip',
+  '.txt',
+  '.csv',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+];
+
+export const MAX_PROJECT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export function validateProjectAttachmentFile(file: File): { valid: boolean; error?: string } {
+  if (!file) {
+    return { valid: false, error: 'No attachment selected.' };
+  }
+  if (file.size > MAX_PROJECT_ATTACHMENT_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    return {
+      valid: false,
+      error: `Attachment size (${sizeMb} MB) exceeds the 10 MB limit.`,
+    };
+  }
+  const lowerName = file.name.toLowerCase();
+  const hasAllowedExt = ALLOWED_PROJECT_ATTACHMENT_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  if (!hasAllowedExt) {
+    return {
+      valid: false,
+      error: 'Unsupported attachment format. Allowed: PDF, Word, Excel, PowerPoint, ZIP, TXT, CSV, or PNG/JPG/WebP/GIF images.',
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Uploads an authenticated user's project request attachment to /project-attachments/{userId}/
+ */
+export function uploadProjectAttachment(
+  userId: string,
+  requestId: string,
+  file: File,
+  onProgress?: UploadProgressCallback
+): Promise<StorageUploadResult> {
+  return new Promise((resolve, reject) => {
+    const validation = validateProjectAttachmentFile(file);
+    if (!validation.valid) {
+      return reject(new Error(validation.error));
+    }
+
+    const cleanName = file.name.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '') || 'attachment';
+    const storagePath = `project-attachments/${userId}/${requestId}_${Date.now()}_${cleanName}`;
+    const storageRef = ref(storage, storagePath);
+    const contentType = file.type || 'application/octet-stream';
+
+    const uploadTask = uploadBytesResumable(storageRef, file, {
+      contentType,
+      customMetadata: {
+        originalName: file.name,
+        requestId,
+        userId,
+        uploadedAt: new Date().toISOString(),
+      },
+    });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        const percent = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+        if (onProgress) onProgress(percent, snapshot);
+      },
+      (error) => reject(new Error(`Attachment upload failed: ${error.message}`)),
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          resolve({
+            downloadUrl,
+            storagePath,
+            fileName: file.name,
+            fileSize: file.size,
+            contentType,
+          });
+        } catch (err: unknown) {
+          reject(new Error(`Failed to get attachment URL: ${err instanceof Error ? err.message : String(err)}`));
+        }
+      }
+    );
+  });
+}
+

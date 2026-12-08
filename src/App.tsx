@@ -100,6 +100,14 @@ export default function App() {
   });
   const [cartDrawerOpen, setCartDrawerOpen] = useState<boolean>(false);
   const [postAuthRedirectPath, setPostAuthRedirectPath] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [pendingProjectRequest, setPendingProjectRequest] = useState<{
+    prefillService?: string;
+    prefillProject?: Project | null;
+    returnTab?: string;
+  } | null>(null);
+  const [dashboardInitialSection, setDashboardInitialSection] = useState<'overview' | 'project-requests' | 'purchases' | 'profile' | 'settings'>('overview');
+  const [projectRefreshToken, setProjectRefreshToken] = useState<number>(0);
 
   // Authentication State
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -178,7 +186,7 @@ export default function App() {
     }
   }, [cms]);
 
-  // Redirect verified authenticated users away from /login or /register to pending checkout or /dashboard
+  // Redirect verified authenticated users away from /login or /register to pending project request, checkout, or /dashboard
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
     const hasVerificationCode = Boolean(searchParams.get('oobCode'));
@@ -189,6 +197,20 @@ export default function App() {
       currentUser &&
       (isEmailVerified || currentUser.emailVerified || isAdmin)
     ) {
+      if (pendingProjectRequest) {
+        const returnTab = pendingProjectRequest.returnTab || 'home';
+        const returnPath = getRoutePath(returnTab);
+        setPrefillService(pendingProjectRequest.prefillService);
+        setPrefillProject(pendingProjectRequest.prefillProject || null);
+        setPendingProjectRequest(null);
+        setAuthNotice(null);
+        window.history.replaceState({}, '', returnPath);
+        setCurrentPath(returnPath);
+        setCurrentTab(returnTab);
+        setInquiryModalOpen(true);
+        return;
+      }
+
       const target = postAuthRedirectPath === '/checkout'
         ? '/checkout'
         : isAdmin
@@ -200,11 +222,12 @@ export default function App() {
           ? 'admin'
           : 'dashboard';
       if (postAuthRedirectPath) setPostAuthRedirectPath(null);
+      setAuthNotice(null);
       window.history.replaceState({}, '', target);
       setCurrentPath(target);
       setCurrentTab(nextTab);
     }
-  }, [authChecking, currentTab, currentUser, isEmailVerified, isAdmin, postAuthRedirectPath]);
+  }, [authChecking, currentTab, currentUser, isEmailVerified, isAdmin, postAuthRedirectPath, pendingProjectRequest]);
 
   const loadMasterData = async () => {
     try {
@@ -246,25 +269,35 @@ export default function App() {
     setCurrentTab('admin');
   };
 
-  const navigateToLogin = () => {
+  const navigateToLogin = (clearNotice = false) => {
+    if (clearNotice) {
+      setAuthNotice(null);
+      setPendingProjectRequest(null);
+    }
     window.history.pushState({}, '', '/login');
     setCurrentPath('/login');
     setCurrentTab('login');
   };
 
-  const navigateToRegister = () => {
+  const navigateToRegister = (clearNotice = false) => {
+    if (clearNotice) {
+      setAuthNotice(null);
+      setPendingProjectRequest(null);
+    }
     window.history.pushState({}, '', '/register');
     setCurrentPath('/register');
     setCurrentTab('register');
   };
 
-  const navigateToDashboard = () => {
+  const navigateToDashboard = (section: 'overview' | 'project-requests' | 'purchases' | 'profile' | 'settings' = 'overview') => {
+    setDashboardInitialSection(section);
     window.history.pushState({}, '', '/dashboard');
     setCurrentPath('/dashboard');
     setCurrentTab('dashboard');
   };
 
   const exitAdmin = () => {
+    setAuthNotice(null);
     window.history.pushState({}, '', '/');
     setCurrentPath('/');
     setCurrentTab('home');
@@ -374,58 +407,86 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleOpenGeneralInquiry = () => {
-    setPrefillProject(null);
-    setPrefillService(undefined);
+  const openProjectRequestWithAuthGate = (opts?: { prefillProject?: Project | null; prefillService?: string }) => {
+    const isVerifiedAuth = Boolean(currentUser && (isEmailVerified || currentUser.emailVerified || isAdmin));
+    if (!isVerifiedAuth) {
+      setPendingProjectRequest({
+        prefillProject: opts?.prefillProject || null,
+        prefillService: opts?.prefillService,
+        returnTab: currentTab === 'login' || currentTab === 'register' ? 'home' : currentTab,
+      });
+      setAuthNotice('Please register or sign in to request a project.');
+      navigateToLogin(false);
+      return;
+    }
+    setPrefillProject(opts?.prefillProject || null);
+    setPrefillService(opts?.prefillService);
     setInquiryModalOpen(true);
+  };
+
+  const handleOpenGeneralInquiry = () => {
+    openProjectRequestWithAuthGate();
   };
 
   const handleOpenProjectInquiry = (project: Project) => {
-    setPrefillProject(project);
-    setPrefillService(undefined);
-    setInquiryModalOpen(true);
+    openProjectRequestWithAuthGate({ prefillProject: project });
   };
 
   const handleOpenServiceInquiry = (serviceName: string) => {
-    setPrefillProject(null);
-    setPrefillService(serviceName);
-    setInquiryModalOpen(true);
+    openProjectRequestWithAuthGate({ prefillService: serviceName });
   };
 
   // ---------------------------------------------------------------------------
   // Dedicated Route: Login / Register Pages
   // ---------------------------------------------------------------------------
   if (currentTab === 'login' || currentTab === 'register' || currentPath === '/login' || currentPath === '/register') {
+    const preservedContext = pendingProjectRequest
+      ? pendingProjectRequest.prefillService || pendingProjectRequest.prefillProject?.name || null
+      : null;
+
     return (
       <AuthPage
         initialMode={currentTab === 'register' || currentPath === '/register' ? 'register' : 'login'}
         identity={cms.identity}
+        authNotice={authNotice}
+        preservedContext={preservedContext}
         onLoginSuccess={(profile, userIsAdmin) => {
+          setUserProfile(profile);
+          setIsEmailVerified(true);
+          if (userIsAdmin) {
+            setIsAdmin(true);
+            setIsAdminLoggedIn(true);
+          }
+          setAuthNotice(null);
+
+          if (pendingProjectRequest) {
+            const returnTab = pendingProjectRequest.returnTab || 'home';
+            const returnPath = getRoutePath(returnTab);
+            setPrefillService(pendingProjectRequest.prefillService);
+            setPrefillProject(pendingProjectRequest.prefillProject || null);
+            setPendingProjectRequest(null);
+            window.history.pushState({}, '', returnPath);
+            setCurrentPath(returnPath);
+            setCurrentTab(returnTab);
+            setInquiryModalOpen(true);
+            return;
+          }
+
           if (postAuthRedirectPath === '/checkout') {
-            setUserProfile(profile);
-            setIsEmailVerified(true);
-            if (userIsAdmin) {
-              setIsAdmin(true);
-              setIsAdminLoggedIn(true);
-            }
             setPostAuthRedirectPath(null);
             window.history.pushState({}, '', '/checkout');
             setCurrentPath('/checkout');
             setCurrentTab('checkout');
           } else if (userIsAdmin) {
-            setIsAdmin(true);
-            setIsAdminLoggedIn(true);
             navigateToAdmin();
           } else {
-            setUserProfile(profile);
-            setIsEmailVerified(true);
             navigateToDashboard();
           }
         }}
         onReturnToSite={exitAdmin}
         onOpenCustomPage={handleOpenCustomPage}
         onSwitchRouteMode={(nextMode) =>
-          nextMode === 'register' ? navigateToRegister() : navigateToLogin()
+          nextMode === 'register' ? navigateToRegister(false) : navigateToLogin(false)
         }
       />
     );
@@ -460,7 +521,7 @@ export default function App() {
               </p>
               <div className="pt-2 flex flex-col gap-2">
                 <button
-                  onClick={navigateToDashboard}
+                  onClick={() => navigateToDashboard('overview')}
                   className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Go to User Dashboard
@@ -535,10 +596,10 @@ export default function App() {
         currentTab={currentTab}
         onSelectTab={handleSelectTab}
         onRequestProject={handleOpenGeneralInquiry}
-        onOpenLogin={navigateToLogin}
-        onOpenRegister={navigateToRegister}
-        onOpenDashboard={navigateToDashboard}
-        onOpenAccount={navigateToDashboard}
+        onOpenLogin={() => navigateToLogin(true)}
+        onOpenRegister={() => navigateToRegister(true)}
+        onOpenDashboard={() => navigateToDashboard('overview')}
+        onOpenAccount={() => navigateToDashboard('overview')}
         onOpenAdminCMS={navigateToAdmin}
         onLogout={handleLogout}
         onOpenCart={() => setCartDrawerOpen(true)}
@@ -810,6 +871,8 @@ export default function App() {
               profile={userProfile}
               isAdmin={isAdmin}
               identity={cms.identity}
+              initialSection={dashboardInitialSection}
+              projectRefreshToken={projectRefreshToken}
               onLaunchAdminCMS={navigateToAdmin}
               onRequestProject={handleOpenGeneralInquiry}
               onLogout={handleLogout}
@@ -827,14 +890,14 @@ export default function App() {
               <div className="flex items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={navigateToLogin}
+                  onClick={() => navigateToLogin(true)}
                   className="px-5 py-2.5 bg-blue-600 text-white text-xs sm:text-sm font-semibold rounded-xl shadow-xs hover:bg-blue-700 cursor-pointer"
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
-                  onClick={navigateToRegister}
+                  onClick={() => navigateToRegister(true)}
                   className="px-5 py-2.5 bg-white border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl hover:bg-slate-50 cursor-pointer"
                 >
                   Create Account
@@ -864,7 +927,7 @@ export default function App() {
 
       {/* Global Modals */}
 
-      {/* 1. Project Inquiry Modal */}
+      {/* 1. Project Inquiry Modal (Strictly Authenticated & Email-Verified) */}
       <InquiryModal
         isOpen={inquiryModalOpen}
         onClose={() => {
@@ -874,7 +937,18 @@ export default function App() {
         }}
         prefillProject={prefillProject}
         prefillService={prefillService}
+        currentUser={currentUser}
+        userProfile={userProfile}
+        isEmailVerified={isEmailVerified}
+        isAdmin={isAdmin}
+        services={cms.services}
+        onRequireAuth={() => {
+          setAuthNotice('Please register or sign in to request a project.');
+          navigateToLogin(false);
+        }}
+        onNavigateDashboard={() => navigateToDashboard('project-requests')}
         onSuccess={() => {
+          setProjectRefreshToken((n) => n + 1);
           loadMasterData();
         }}
       />

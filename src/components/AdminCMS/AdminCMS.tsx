@@ -21,7 +21,7 @@ import {
   Layout, Globe, Smartphone, Code2, Sliders, Database, 
   Download, Upload, RotateCcw, Palette, UserCheck, Lock, ExternalLink,
   ImageIcon, BookOpen, Building2, Users, Compass, Phone, MessageSquareQuote, History,
-  Package, ShoppingBag, CreditCard
+  Package, ShoppingBag, CreditCard, FolderKanban
 } from 'lucide-react';
 import { AdminLoginPage } from '../../views/AdminLoginPage';
 
@@ -52,6 +52,7 @@ import { RevisionsBackupTab } from './RevisionsBackupTab';
 import { DigitalProductsManagerTab } from './DigitalProductsManagerTab';
 import { OrdersPaymentsManagerTab } from './OrdersPaymentsManagerTab';
 import { PayPalConfigTab } from './PayPalConfigTab';
+import { ProjectRequestsManagerTab } from './ProjectRequestsManagerTab';
 
 export type AdminModule = 
   | 'dashboard'          // 1. Dashboard (overview, updates, status)
@@ -80,6 +81,7 @@ export type AdminModule =
   | 'navigation'         // Standalone Navigation Menu
   | 'footer'             // Standalone Footer
   | 'revisions'          // Content Revisions & Snapshots
+  | 'project-requests'   // Authenticated Customer Project Requests
   | 'inquiries';         // Direct Leads & Inquiries Inbox
 
 interface AdminCMSProps {
@@ -106,9 +108,11 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastError, setToastError] = useState<string | null>(null);
 
   // Inquiry view State
   const [selectedInquiry, setSelectedInquiry] = useState<Inquiry | null>(null);
+  const [confirmDeleteInquiryId, setConfirmDeleteInquiryId] = useState<string | null>(null);
   const [inquirySearch, setInquirySearch] = useState('');
   const [inquiryFilter, setInquiryFilter] = useState('All');
   const [newNoteText, setNewNoteText] = useState('');
@@ -175,8 +179,15 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
   };
 
   const notify = (msg: string) => {
+    setToastError(null);
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  const notifyError = (msg: string) => {
+    setToastMessage(null);
+    setToastError(msg);
+    setTimeout(() => setToastError(null), 5000);
   };
 
   // Central CMS Config Saver
@@ -190,7 +201,7 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
       if (onRefreshData) onRefreshData();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to save changes';
-      alert(message);
+      notifyError(message);
     } finally {
       setSaving(false);
     }
@@ -211,7 +222,7 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
       }
       if (onRefreshData) onRefreshData();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Error saving project');
+      notifyError(err instanceof Error ? err.message : 'Error saving project');
     } finally {
       setSaving(false);
     }
@@ -224,49 +235,60 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
       notify('Project deleted successfully.');
       if (onRefreshData) onRefreshData();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to delete project');
+      notifyError(err instanceof Error ? err.message : 'Failed to delete project');
     }
   };
 
   // Inquiry Status Handler
   const handleUpdateInquiryStatus = async (id: string, status: Inquiry['status']) => {
+    const currentInquiry = inquiries.find((i) => i.id === id) || selectedInquiry || undefined;
     try {
-      const updated = await updateInquiry(id, { status });
+      const updated = await updateInquiry(id, { status }, currentInquiry);
       setInquiries(inquiries.map((i) => (i.id === id ? updated : i)));
       if (selectedInquiry?.id === id) {
         setSelectedInquiry(updated);
       }
       notify(`Inquiry marked as ${status}`);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to update status');
+      notifyError(err instanceof Error ? err.message : 'Failed to update status');
     }
   };
 
   const handleAddInquiryNote = async (id: string) => {
     if (!newNoteText.trim() || !selectedInquiry) return;
+    const currentInquiry = inquiries.find((i) => i.id === id) || selectedInquiry;
     try {
-      const updated = await updateInquiry(id, { 
-        noteText: newNoteText.trim(),
-        noteAuthor: adminUser?.name || 'Administrator',
-      });
+      const updated = await updateInquiry(
+        id,
+        {
+          noteText: newNoteText.trim(),
+          noteAuthor: adminUser?.name || 'Administrator',
+        },
+        currentInquiry
+      );
       setInquiries(inquiries.map((i) => (i.id === id ? updated : i)));
       setSelectedInquiry(updated);
       setNewNoteText('');
       notify('Note appended to inquiry record.');
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to add note');
+      notifyError(err instanceof Error ? err.message : 'Failed to add note');
     }
   };
 
   const handleDeleteInquiry = async (id: string) => {
-    if (!window.confirm('Delete this inquiry record?')) return;
+    if (confirmDeleteInquiryId !== id) {
+      setConfirmDeleteInquiryId(id);
+      return;
+    }
     try {
       await deleteInquiry(id);
       setInquiries(inquiries.filter((i) => i.id !== id));
       if (selectedInquiry?.id === id) setSelectedInquiry(null);
+      setConfirmDeleteInquiryId(null);
       notify('Inquiry record deleted.');
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to delete inquiry');
+      setConfirmDeleteInquiryId(null);
+      notifyError(err instanceof Error ? err.message : 'Failed to delete inquiry');
     }
   };
 
@@ -316,6 +338,12 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
           <div className="hidden md:flex items-center gap-1.5 px-3 py-1 bg-emerald-950/90 text-emerald-300 border border-emerald-700/60 rounded-md text-xs animate-in fade-in">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
             <span>{toastMessage}</span>
+          </div>
+        )}
+        {toastError && (
+          <div className="hidden md:flex items-center gap-1.5 px-3 py-1 bg-red-950/90 text-red-200 border border-red-700/60 rounded-md text-xs animate-in fade-in">
+            <AlertCircle className="w-3.5 h-3.5 text-red-400" />
+            <span>{toastError}</span>
           </div>
         )}
 
@@ -655,14 +683,33 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
             </span>
           </button>
 
-          {/* Direct Leads & Inquiries Inbox Highlight */}
-          <div className="pt-2 pb-1">
+          {/* Authenticated Project Requests & Inquiries Inbox */}
+          <div className="pt-2 pb-1 space-y-1.5">
+            <button
+              onClick={() => setActiveModule('project-requests')}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer shadow-xs ${
+                activeModule === 'project-requests'
+                  ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-blue-500/20'
+                  : 'bg-blue-50/70 border border-blue-200/80 text-blue-900 hover:bg-blue-100/70'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <FolderKanban className="w-4 h-4 shrink-0" />
+                <span>Project Requests</span>
+              </span>
+              <span className={`text-2xs px-2 py-0.5 rounded-full font-bold font-mono ${
+                activeModule === 'project-requests' ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'
+              }`}>
+                Auth
+              </span>
+            </button>
+
             <button
               onClick={() => setActiveModule('inquiries')}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-bold transition-all cursor-pointer shadow-xs ${
                 activeModule === 'inquiries' 
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-blue-500/20' 
-                  : 'bg-blue-50/70 border border-blue-200/80 text-blue-900 hover:bg-blue-100/70'
+                  : 'bg-slate-50 border border-slate-200 text-slate-800 hover:bg-slate-100'
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -670,7 +717,7 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
                 <span>Inquiries Inbox</span>
               </span>
               <span className={`text-2xs px-2 py-0.5 rounded-full font-bold font-mono ${
-                activeModule === 'inquiries' ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'
+                activeModule === 'inquiries' ? 'bg-white text-blue-700' : 'bg-slate-700 text-white'
               }`}>
                 {inquiries.filter((i) => i.status === 'New').length} new
               </span>
@@ -949,6 +996,14 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
             <PayPalConfigTab onNotify={notify} />
           )}
 
+          {/* Authenticated Customer Project Requests */}
+          {activeModule === 'project-requests' && (
+            <ProjectRequestsManagerTab
+              onNotify={notify}
+              reviewerEmail={adminUser?.email}
+            />
+          )}
+
           {/* Dedicated Inquiries Inbox */}
           {activeModule === 'inquiries' && (
             <div className="space-y-4 max-w-6xl animate-in fade-in duration-150">
@@ -1034,13 +1089,30 @@ export const AdminCMS: React.FC<AdminCMSProps> = ({
                               </span>
                             </td>
                             <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                onClick={() => handleDeleteInquiry(inq.id)}
-                                className="p-1 text-slate-400 hover:text-red-600 rounded"
-                                title="Delete"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
+                              {confirmDeleteInquiryId === inq.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleDeleteInquiry(inq.id)}
+                                    className="px-2 py-0.5 bg-red-600 text-white rounded text-2xs font-semibold hover:bg-red-700 cursor-pointer"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    onClick={() => setConfirmDeleteInquiryId(null)}
+                                    className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-2xs font-semibold hover:bg-slate-200 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  onClick={() => handleDeleteInquiry(inq.id)}
+                                  className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                                  title="Delete"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))

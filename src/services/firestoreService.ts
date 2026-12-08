@@ -16,18 +16,22 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   orderBy,
   serverTimestamp,
   Timestamp,
   onSnapshot,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   Project,
   Inquiry,
   UserProfile,
   DigitalProduct,
   PayPalPublicConfig,
+  ProjectRequest,
+  ProjectRequestStatus,
+  ProjectRequestComment,
 } from '../types';
 import { CmsConfig, CustomPage, MediaItem, ContentRevision } from '../types/cms';
 import { DEFAULT_CMS_CONFIG } from '../data/initialCmsData';
@@ -51,6 +55,7 @@ export const COLLECTIONS = {
   WEBSITE_SETTINGS: 'websiteSettings',
   CONTENT_REVISIONS: 'contentRevisions',
   INQUIRIES: 'inquiries',
+  PROJECT_REQUESTS: 'projectRequests',
   USERS: 'users',
   ADMIN_USERS: 'adminUsers',
   ADMIN_DATA: 'adminData',
@@ -303,13 +308,42 @@ export async function updateFirestoreProject(id: string, updates: Partial<Projec
   if (updates.screenshots) payload.gallery = updates.screenshots;
   if (updates.gallery) payload.screenshots = updates.gallery;
 
+  let snap;
   try {
-    await updateDoc(docRef, payload);
-    const updatedSnap = await getDoc(docRef);
-    if (!updatedSnap.exists()) throw new Error('Project not found after update.');
-    return normalizeProjectDoc(id, updatedSnap.data());
+    snap = await getDoc(docRef);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.PROJECTS}/${id}`);
+    handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.PROJECTS}/${id}`);
+  }
+
+  if (snap.exists()) {
+    try {
+      await updateDoc(docRef, payload);
+      const updatedSnap = await getDoc(docRef);
+      return normalizeProjectDoc(id, updatedSnap.data() || snap.data());
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.PROJECTS}/${id}`);
+    }
+  }
+
+  const seedProject = INITIAL_PROJECTS.find((p) => p.id === id);
+  if (!seedProject) {
+    throw new Error('Project not found.');
+  }
+
+  const materializedPayload = sanitizeForFirestore({
+    ...seedProject,
+    ...payload,
+    id,
+    createdAt: seedProject.createdAt || serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  } as unknown as Record<string, unknown>);
+
+  try {
+    await setDoc(docRef, materializedPayload, { merge: true });
+    const createdSnap = await getDoc(docRef);
+    return normalizeProjectDoc(id, createdSnap.data() || materializedPayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.PROJECTS}/${id}`);
   }
 }
 
@@ -528,8 +562,36 @@ export async function restoreContentRevision(revisionId: string): Promise<CmsCon
 /**
  * Submits a new project inquiry or quote request
  */
-export async function submitFirestoreInquiry(inquiryData: Record<string, unknown>): Promise<{ success: boolean; inquiryId: string }> {
-  const newId = 'inq-' + Date.now();
+function normalizeInquiryDoc(id: string, data: Record<string, unknown>): Inquiry {
+  return {
+    id,
+    fullName: String(data.fullName || data.clientName || ''),
+    companyName: String(data.companyName || data.company || 'Independent'),
+    email: String(data.email || ''),
+    phone: String(data.phone || 'Not provided'),
+    country: String(data.country || 'Unspecified'),
+    solutionType: String(data.solutionType || data.projectType || 'General Consultation'),
+    industry: String(data.industry || 'Professional Services'),
+    projectDescription: String(data.projectDescription || data.description || ''),
+    requiredFeatures: String(data.requiredFeatures || ''),
+    budgetRange: String(data.budgetRange || 'Flexible'),
+    expectedCompletionDate: String(data.expectedCompletionDate || data.timeline || 'Flexible'),
+    preferredContactMethod: (data.preferredContactMethod || 'Email') as Inquiry['preferredContactMethod'],
+    status: (data.status || 'New') as Inquiry['status'],
+    internalNotes: Array.isArray(data.internalNotes) ? data.internalNotes : [],
+    relatedProjectId: typeof data.relatedProjectId === 'string' ? data.relatedProjectId : undefined,
+    createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate().toISOString() : String(data.createdAt || new Date().toISOString()),
+  };
+}
+
+/**
+ * Submits a new project inquiry or quote request
+ */
+export async function submitFirestoreInquiry(
+  inquiryData: Record<string, unknown>,
+  customId?: string
+): Promise<{ success: boolean; inquiryId: string }> {
+  const newId = customId || (typeof inquiryData.id === 'string' && inquiryData.id) || 'inq-' + Date.now();
   const docRef = doc(db, COLLECTIONS.INQUIRIES, newId);
 
   const cleanData = sanitizeForFirestore(inquiryData);
@@ -561,28 +623,7 @@ export async function getFirestoreInquiries(): Promise<Inquiry[]> {
       return INITIAL_INQUIRIES;
     }
 
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        fullName: String(data.fullName || ''),
-        companyName: String(data.companyName || 'Independent'),
-        email: String(data.email || ''),
-        phone: String(data.phone || 'Not provided'),
-        country: String(data.country || 'Unspecified'),
-        solutionType: String(data.solutionType || 'General Consultation'),
-        industry: String(data.industry || 'Professional Services'),
-        projectDescription: String(data.projectDescription || ''),
-        requiredFeatures: String(data.requiredFeatures || ''),
-        budgetRange: String(data.budgetRange || 'Flexible'),
-        expectedCompletionDate: String(data.expectedCompletionDate || 'Flexible'),
-        preferredContactMethod: (data.preferredContactMethod || 'Email') as Inquiry['preferredContactMethod'],
-        status: (data.status || 'New') as Inquiry['status'],
-        internalNotes: Array.isArray(data.internalNotes) ? data.internalNotes : [],
-        relatedProjectId: typeof data.relatedProjectId === 'string' ? data.relatedProjectId : undefined,
-        createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toDate().toISOString() : String(data.createdAt || new Date().toISOString()),
-      };
-    });
+    return snap.docs.map((d) => normalizeInquiryDoc(d.id, d.data()));
   } catch (error) {
     console.warn('Falling back to local inquiries seed:', error);
     return INITIAL_INQUIRIES;
@@ -590,38 +631,81 @@ export async function getFirestoreInquiries(): Promise<Inquiry[]> {
 }
 
 /**
- * Updates status or adds notes to an inquiry
+ * Updates status or adds notes to an inquiry.
+ * Materializes seed/fallback inquiries into Firestore if they do not exist in Firestore yet.
  */
 export async function updateFirestoreInquiry(
   id: string,
-  updates: { status?: string; noteText?: string; noteAuthor?: string }
-): Promise<void> {
+  updates: { status?: string; noteText?: string; noteAuthor?: string },
+  fallbackInquiry?: Inquiry
+): Promise<Inquiry> {
   const docRef = doc(db, COLLECTIONS.INQUIRIES, id);
+  let snap;
   try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) throw new Error('Inquiry not found');
-    const existing = snap.data();
+    snap = await getDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.INQUIRIES}/${id}`);
+  }
 
-    const notes = Array.isArray(existing.internalNotes) ? [...existing.internalNotes] : [];
-    if (updates.noteText) {
-      notes.push({
-        id: 'note-' + Date.now(),
-        author: updates.noteAuthor || 'Admin',
-        text: updates.noteText,
-        date: new Date().toISOString(),
-      });
-    }
+  const baseRecord: Record<string, unknown> | undefined = snap.exists()
+    ? snap.data()
+    : ((fallbackInquiry || INITIAL_INQUIRIES.find((item) => item.id === id)) as unknown as Record<string, unknown> | undefined);
 
-    const payload: Record<string, unknown> = {
+  if (!baseRecord) {
+    throw new Error('Inquiry not found');
+  }
+
+  const notes = Array.isArray(baseRecord.internalNotes) ? [...baseRecord.internalNotes] : [];
+  if (updates.noteText) {
+    notes.push({
+      id: 'note-' + Date.now(),
+      author: updates.noteAuthor || 'Admin',
+      text: updates.noteText,
+      date: new Date().toISOString(),
+    });
+  }
+
+  if (snap.exists()) {
+    const updatePayload: Record<string, unknown> = sanitizeForFirestore({
       internalNotes: notes,
       updatedAt: serverTimestamp(),
-    };
-    if (updates.status) payload.status = updates.status;
+    });
+    if (updates.status) updatePayload.status = updates.status;
 
-    await updateDoc(docRef, payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.INQUIRIES}/${id}`);
+    try {
+      await updateDoc(docRef, updatePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.INQUIRIES}/${id}`);
+    }
+
+    return normalizeInquiryDoc(id, {
+      ...baseRecord,
+      internalNotes: notes,
+      status: updates.status || baseRecord.status,
+    });
   }
+
+  // Inquiry came from local seed data or Express memory store; materialize into Firestore cleanly
+  const materializedPayload = sanitizeForFirestore({
+    ...baseRecord,
+    id,
+    internalNotes: notes,
+    status: updates.status || baseRecord.status || 'New',
+    createdAt: baseRecord.createdAt || new Date().toISOString(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(docRef, materializedPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${COLLECTIONS.INQUIRIES}/${id}`);
+  }
+
+  return normalizeInquiryDoc(id, {
+    ...baseRecord,
+    internalNotes: notes,
+    status: updates.status || baseRecord.status || 'New',
+  });
 }
 
 /**
@@ -746,4 +830,218 @@ export async function syncFirestorePayPalPublicConfig(cfg: PayPalPublicConfig): 
     console.warn('Firestore PayPal public config sync notice:', err);
   }
 }
+
+// ----------------------------------------------------
+// 6. Authenticated Customer Project Requests (Firestore)
+// ----------------------------------------------------
+function formatFirestoreTimestamp(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return String(val);
+}
+
+function normalizeProjectRequestDoc(id: string, data: Record<string, unknown>): ProjectRequest {
+  return {
+    requestId: String(data.requestId || id),
+    userId: String(data.userId || ''),
+    customerName: String(data.customerName || ''),
+    customerEmail: String(data.customerEmail || ''),
+    customerPhone: String(data.customerPhone || ''),
+    companyName: typeof data.companyName === 'string' ? data.companyName : undefined,
+    projectTitle: String(data.projectTitle || ''),
+    serviceCategory: String(data.serviceCategory || 'Custom Solution'),
+    projectDescription: String(data.projectDescription || ''),
+    budget: String(data.budget || ''),
+    preferredStartDate: typeof data.preferredStartDate === 'string' ? data.preferredStartDate : undefined,
+    expectedCompletionDate: typeof data.expectedCompletionDate === 'string' ? data.expectedCompletionDate : undefined,
+    additionalRequirements: typeof data.additionalRequirements === 'string' ? data.additionalRequirements : undefined,
+    relatedProjectId: typeof data.relatedProjectId === 'string' ? data.relatedProjectId : undefined,
+    attachmentUrl: typeof data.attachmentUrl === 'string' ? data.attachmentUrl : undefined,
+    attachmentName: typeof data.attachmentName === 'string' ? data.attachmentName : undefined,
+    attachmentPath: typeof data.attachmentPath === 'string' ? data.attachmentPath : undefined,
+    attachmentSize: typeof data.attachmentSize === 'number' ? data.attachmentSize : undefined,
+    attachmentType: typeof data.attachmentType === 'string' ? data.attachmentType : undefined,
+    status: (data.status || 'Pending') as ProjectRequestStatus,
+    adminResponse: typeof data.adminResponse === 'string' ? data.adminResponse : undefined,
+    adminComments: Array.isArray(data.adminComments) ? (data.adminComments as ProjectRequestComment[]) : [],
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : undefined,
+    reviewedAt: data.reviewedAt ? formatFirestoreTimestamp(data.reviewedAt) : undefined,
+    submittedAt: formatFirestoreTimestamp(data.submittedAt),
+    updatedAt: formatFirestoreTimestamp(data.updatedAt),
+  };
+}
+
+export interface CreateProjectRequestInput {
+  requestId?: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  companyName?: string;
+  projectTitle: string;
+  serviceCategory: string;
+  projectDescription: string;
+  budget: string;
+  preferredStartDate?: string;
+  expectedCompletionDate?: string;
+  additionalRequirements?: string;
+  relatedProjectId?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentPath?: string;
+  attachmentSize?: number;
+  attachmentType?: string;
+}
+
+export async function createFirestoreProjectRequest(
+  input: CreateProjectRequestInput
+): Promise<ProjectRequest> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Authentication required. Please register or sign in to submit a project request.');
+  }
+  const emailLower = (user.email || '').toLowerCase();
+  const isDesignatedAdmin =
+    emailLower === 'contactesfaye@gmail.com' || emailLower === 'tesfayeteklufeyissa@gmail.com';
+  if (!user.emailVerified && !isDesignatedAdmin) {
+    throw new Error('Email verification is required before submitting a project request.');
+  }
+
+  const requestId =
+    input.requestId || `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const docRef = doc(db, COLLECTIONS.PROJECT_REQUESTS, requestId);
+
+  const payload = sanitizeForFirestore({
+    requestId,
+    userId: user.uid,
+    customerName: input.customerName.trim().slice(0, 120),
+    customerEmail: input.customerEmail.trim().slice(0, 150),
+    customerPhone: input.customerPhone?.trim().slice(0, 40) || undefined,
+    companyName: input.companyName?.trim().slice(0, 150) || undefined,
+    projectTitle: input.projectTitle.trim().slice(0, 200),
+    serviceCategory: input.serviceCategory.trim().slice(0, 120),
+    projectDescription: input.projectDescription.trim().slice(0, 5000),
+    budget: input.budget.trim().slice(0, 80),
+    preferredStartDate: input.preferredStartDate?.trim().slice(0, 64) || undefined,
+    expectedCompletionDate: input.expectedCompletionDate?.trim().slice(0, 64) || undefined,
+    additionalRequirements: input.additionalRequirements?.trim().slice(0, 3000) || undefined,
+    relatedProjectId: input.relatedProjectId?.trim().slice(0, 128) || undefined,
+    attachmentUrl: input.attachmentUrl || undefined,
+    attachmentName: input.attachmentName?.slice(0, 256) || undefined,
+    attachmentPath: input.attachmentPath?.slice(0, 512) || undefined,
+    attachmentSize: typeof input.attachmentSize === 'number' ? input.attachmentSize : undefined,
+    attachmentType: input.attachmentType?.slice(0, 150) || undefined,
+    status: 'Pending' as ProjectRequestStatus,
+    submittedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(docRef, payload);
+    const nowIso = new Date().toISOString();
+    return normalizeProjectRequestDoc(requestId, {
+      ...payload,
+      submittedAt: nowIso,
+      updatedAt: nowIso,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${COLLECTIONS.PROJECT_REQUESTS}/${requestId}`);
+  }
+}
+
+export async function getCustomerProjectRequests(userId: string): Promise<ProjectRequest[]> {
+  if (!userId) return [];
+  try {
+    const colRef = collection(db, COLLECTIONS.PROJECT_REQUESTS);
+    const q = query(colRef, where('userId', '==', userId), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => normalizeProjectRequestDoc(d.id, d.data()))
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, COLLECTIONS.PROJECT_REQUESTS);
+  }
+}
+
+export async function getAllProjectRequestsAdmin(): Promise<ProjectRequest[]> {
+  try {
+    const colRef = collection(db, COLLECTIONS.PROJECT_REQUESTS);
+    const q = query(colRef, limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => normalizeProjectRequestDoc(d.id, d.data()))
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, COLLECTIONS.PROJECT_REQUESTS);
+  }
+}
+
+export async function updateProjectRequestAdmin(
+  requestId: string,
+  updates: {
+    status?: ProjectRequestStatus;
+    adminResponse?: string;
+    newCommentText?: string;
+    reviewerEmail?: string;
+  }
+): Promise<ProjectRequest> {
+  const docRef = doc(db, COLLECTIONS.PROJECT_REQUESTS, requestId);
+  let snap;
+  try {
+    snap = await getDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `${COLLECTIONS.PROJECT_REQUESTS}/${requestId}`);
+  }
+
+  if (!snap.exists()) {
+    throw new Error('Project request not found.');
+  }
+
+  const existing = snap.data();
+  const existingComments: ProjectRequestComment[] = Array.isArray(existing.adminComments)
+    ? existing.adminComments
+    : [];
+
+  const nextComments = updates.newCommentText?.trim()
+    ? [
+        ...existingComments,
+        {
+          id: `cmt-${Date.now()}`,
+          author: updates.reviewerEmail || 'Administrator',
+          text: updates.newCommentText.trim(),
+          date: new Date().toISOString(),
+        },
+      ].slice(-50)
+    : existingComments;
+
+  const payload = sanitizeForFirestore({
+    status: updates.status || existing.status,
+    adminResponse:
+      updates.adminResponse !== undefined ? updates.adminResponse.trim().slice(0, 3000) : existing.adminResponse,
+    adminComments: nextComments.length > 0 ? nextComments : undefined,
+    reviewedBy: updates.reviewerEmail || auth.currentUser?.email || 'Administrator',
+    reviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await updateDoc(docRef, payload);
+    const updatedSnap = await getDoc(docRef);
+    return normalizeProjectRequestDoc(requestId, updatedSnap.data() || existing);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${COLLECTIONS.PROJECT_REQUESTS}/${requestId}`);
+  }
+}
+
+export async function deleteProjectRequestAdmin(requestId: string): Promise<void> {
+  const docRef = doc(db, COLLECTIONS.PROJECT_REQUESTS, requestId);
+  try {
+    await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${COLLECTIONS.PROJECT_REQUESTS}/${requestId}`);
+  }
+}
+
 

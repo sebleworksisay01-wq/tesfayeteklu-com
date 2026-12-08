@@ -4,9 +4,10 @@ import {
   LayoutDashboard, LogOut, FileText, ArrowRight, Save, RefreshCw,
   Key, Phone, Camera, Settings, Clock, AlertCircle, Eye, EyeOff,
   Trash2, Check, Lock, ShoppingBag, Download, Printer, X, Loader2,
+  FolderKanban, Paperclip, MessageSquare, Plus,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { UserProfile, UserActivity, Order, DownloadRecord } from '../types';
+import { UserProfile, UserActivity, Order, DownloadRecord, ProjectRequest, ProjectRequestStatus } from '../types';
 import { GlobalSiteIdentity } from '../types/cms';
 import {
   updateOwnProfile,
@@ -18,9 +19,10 @@ import {
   sendUserPasswordReset,
   fetchMyOrdersAndDownloads,
   authorizeProductDownload,
+  getCustomerProjectRequests,
 } from '../services/api';
 
-export type DashboardSection = 'overview' | 'purchases' | 'profile' | 'settings';
+export type DashboardSection = 'overview' | 'project-requests' | 'purchases' | 'profile' | 'settings';
 
 interface AccountViewProps {
   user: User;
@@ -28,6 +30,7 @@ interface AccountViewProps {
   isAdmin: boolean;
   identity?: GlobalSiteIdentity;
   initialSection?: DashboardSection;
+  projectRefreshToken?: number;
   onLaunchAdminCMS: () => void;
   onRequestProject: () => void;
   onLogout: () => void;
@@ -39,12 +42,17 @@ export const AccountView: React.FC<AccountViewProps> = ({
   profile,
   isAdmin,
   initialSection = 'overview',
+  projectRefreshToken = 0,
   onLaunchAdminCMS,
   onRequestProject,
   onLogout,
   onProfileUpdated,
 }) => {
   const [activeSection, setActiveSection] = useState<DashboardSection>(initialSection);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
 
   // Profile fields state
   const [fullName, setFullName] = useState(profile?.fullName || user.displayName || '');
@@ -94,6 +102,12 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
 
+  // My Project Requests state
+  const [projectRequests, setProjectRequests] = useState<ProjectRequest[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [selectedProjectRequest, setSelectedProjectRequest] = useState<ProjectRequest | null>(null);
+
   useEffect(() => {
     setFullName(profile?.fullName || user.displayName || '');
     setPhoneNumber(profile?.phoneNumber || '');
@@ -114,6 +128,19 @@ export const AccountView: React.FC<AccountViewProps> = ({
     }
   };
 
+  const loadProjectRequests = async () => {
+    setLoadingProjects(true);
+    setProjectsError(null);
+    try {
+      const data = await getCustomerProjectRequests(user.uid);
+      setProjectRequests(data || []);
+    } catch (err) {
+      setProjectsError(err instanceof Error ? err.message : 'Unable to load your project requests.');
+    } finally {
+      setLoadingProjects(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const fetchActivities = async () => {
@@ -129,10 +156,11 @@ export const AccountView: React.FC<AccountViewProps> = ({
     };
     fetchActivities();
     loadOrdersAndDownloads();
+    loadProjectRequests();
     return () => {
       active = false;
     };
-  }, [user.uid]);
+  }, [user.uid, projectRefreshToken]);
 
   const refreshActivities = async () => {
     try {
@@ -367,8 +395,28 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
   const newPwdValidation = validateStrongPassword(newPassword);
 
+  const getProjectStatusColor = (status: ProjectRequestStatus | string) => {
+    switch (status) {
+      case 'Pending':
+        return 'text-amber-700 bg-amber-50 border-amber-200';
+      case 'Under Review':
+        return 'text-blue-700 bg-blue-50 border-blue-200';
+      case 'Approved':
+        return 'text-emerald-700 bg-emerald-50 border-emerald-200';
+      case 'In Progress':
+        return 'text-indigo-700 bg-indigo-50 border-indigo-200';
+      case 'Completed':
+        return 'text-teal-700 bg-teal-50 border-teal-200';
+      case 'Rejected':
+        return 'text-red-700 bg-red-50 border-red-200';
+      default:
+        return 'text-slate-700 bg-slate-100 border-slate-200';
+    }
+  };
+
   const navItems: { id: DashboardSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'project-requests', label: 'Project Requests', icon: FolderKanban },
     { id: 'purchases', label: 'My Purchases', icon: ShoppingBag },
     { id: 'profile', label: 'My Profile', icon: UserIcon },
     { id: 'settings', label: 'Account Settings', icon: Settings },
@@ -631,6 +679,82 @@ export const AccountView: React.FC<AccountViewProps> = ({
                   </div>
                 )}
 
+                {/* Recent Project Requests Preview Card */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">Recent Project Requests</h2>
+                      <p className="text-xs text-slate-500">
+                        Track status updates and team responses for your submitted projects.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('project-requests')}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                    >
+                      <span>View All ({projectRequests.length})</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {loadingProjects ? (
+                    <div className="py-4 text-xs text-slate-500 flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                      <span>Loading project requests...</span>
+                    </div>
+                  ) : projectRequests.length === 0 ? (
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-xs text-slate-500">
+                        You have not submitted any project requests yet.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onRequestProject}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl cursor-pointer self-start"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Request a Project</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {projectRequests.slice(0, 3).map((req) => (
+                        <div
+                          key={req.requestId}
+                          className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                {req.projectTitle}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 text-2xs font-bold border rounded-md ${getProjectStatusColor(
+                                  req.status
+                                )}`}
+                              >
+                                {req.status}
+                              </span>
+                            </div>
+                            <div className="text-2xs text-slate-500 mt-0.5">
+                              {req.serviceCategory} · Submitted {formatDate(req.submittedAt)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProjectRequest(req)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer self-start sm:self-auto"
+                          >
+                            <span>Details</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Recent Account Activity */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -672,6 +796,129 @@ export const AccountView: React.FC<AccountViewProps> = ({
                           <div className="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap">
                             {formatDateTime(act.timestamp)}
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ================================================================= */}
+            {/* SECTION 1.25: MY PROJECT REQUESTS                                 */}
+            {/* ================================================================= */}
+            {activeSection === 'project-requests' && (
+              <div className="space-y-6">
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">My Project Requests</h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Review submitted specifications, track live status updates, and read responses from the TesfayeTech team.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={loadProjectRequests}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingProjects ? 'animate-spin' : ''}`} />
+                        <span>Refresh</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onRequestProject}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>New Project Request</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {projectsError && (
+                    <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{projectsError}</span>
+                    </div>
+                  )}
+
+                  {loadingProjects ? (
+                    <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+                      <span>Loading your project requests...</span>
+                    </div>
+                  ) : projectRequests.length === 0 ? (
+                    <div className="py-12 text-center space-y-3">
+                      <FolderKanban className="w-10 h-10 text-slate-300 mx-auto" />
+                      <p className="text-sm font-bold text-slate-800">No Project Requests Yet</p>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        Submit a project proposal to collaborate with our software engineering team and track every milestone here.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onRequestProject}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Request a Project</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3.5">
+                      {projectRequests.map((req) => (
+                        <div
+                          key={req.requestId}
+                          className="p-5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3 hover:border-slate-300 transition-colors"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-2xs font-bold text-slate-500">
+                                  {req.requestId}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 text-2xs font-bold border rounded-md ${getProjectStatusColor(
+                                    req.status
+                                  )}`}
+                                >
+                                  {req.status}
+                                </span>
+                                {req.attachmentUrl && (
+                                  <span className="inline-flex items-center gap-1 text-2xs text-slate-500">
+                                    <Paperclip className="w-3 h-3 text-blue-600" />
+                                    <span>{req.attachmentName || 'Attachment'}</span>
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                                {req.projectTitle}
+                              </h3>
+                              <p className="text-xs text-slate-600">
+                                {req.serviceCategory} · Budget: <strong className="text-slate-800">{req.budget}</strong> · Submitted{' '}
+                                <span className="tabular-nums">{formatDate(req.submittedAt)}</span>
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProjectRequest(req)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer self-start shrink-0"
+                            >
+                              <span>View Details</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {req.adminResponse && (
+                            <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200/80 text-xs text-slate-700">
+                              <span className="text-2xs font-bold uppercase tracking-wider text-blue-700 block mb-0.5">
+                                Latest Team Response
+                              </span>
+                              <p className="line-clamp-2">{req.adminResponse}</p>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1388,6 +1635,175 @@ export const AccountView: React.FC<AccountViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Project Request Detail Modal */}
+      {selectedProjectRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full shadow-2xl overflow-hidden my-8">
+            <div className="bg-slate-900 text-white px-6 py-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-2xs text-slate-300">
+                    {selectedProjectRequest.requestId}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 text-2xs font-bold border rounded-md ${getProjectStatusColor(
+                      selectedProjectRequest.status
+                    )}`}
+                  >
+                    {selectedProjectRequest.status}
+                  </span>
+                </div>
+                <h2 className="text-lg font-bold mt-1 truncate">
+                  {selectedProjectRequest.projectTitle}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedProjectRequest(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label="Close project details"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <span className="text-slate-500 block text-2xs">Service Category</span>
+                  <span className="font-bold text-slate-900 mt-0.5 block">
+                    {selectedProjectRequest.serviceCategory}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <span className="text-slate-500 block text-2xs">Expected Budget</span>
+                  <span className="font-bold text-slate-900 mt-0.5 block">
+                    {selectedProjectRequest.budget}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                  <span className="text-slate-500 block text-2xs">Submitted On</span>
+                  <span className="font-bold text-slate-900 mt-0.5 block tabular-nums">
+                    {formatDate(selectedProjectRequest.submittedAt)}
+                  </span>
+                </div>
+              </div>
+
+              {(selectedProjectRequest.preferredStartDate || selectedProjectRequest.expectedCompletionDate) && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block text-2xs">Preferred Start Date</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {selectedProjectRequest.preferredStartDate
+                        ? formatDate(selectedProjectRequest.preferredStartDate)
+                        : 'Flexible'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-slate-500 block text-2xs">Expected Completion Date</span>
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {selectedProjectRequest.expectedCompletionDate
+                        ? formatDate(selectedProjectRequest.expectedCompletionDate)
+                        : 'Flexible'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                  Project Description
+                </span>
+                <p className="text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200/70 whitespace-pre-wrap">
+                  {selectedProjectRequest.projectDescription}
+                </p>
+              </div>
+
+              {selectedProjectRequest.additionalRequirements && (
+                <div>
+                  <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    Additional Requirements
+                  </span>
+                  <p className="text-slate-700 leading-relaxed bg-slate-50 p-3.5 rounded-xl border border-slate-200/70 whitespace-pre-wrap">
+                    {selectedProjectRequest.additionalRequirements}
+                  </p>
+                </div>
+              )}
+
+              {selectedProjectRequest.attachmentUrl && (
+                <div>
+                  <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    Attached Specification
+                  </span>
+                  <a
+                    href={selectedProjectRequest.attachmentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={selectedProjectRequest.attachmentName || 'attachment'}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{selectedProjectRequest.attachmentName || 'Download Attachment'}</span>
+                  </a>
+                </div>
+              )}
+
+              {selectedProjectRequest.adminResponse && (
+                <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-2xs font-bold uppercase tracking-wider text-blue-700 flex items-center gap-1.5">
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Administrator Response</span>
+                    </span>
+                    {selectedProjectRequest.reviewedAt && (
+                      <span className="text-2xs text-blue-600 tabular-nums">
+                        {formatDateTime(selectedProjectRequest.reviewedAt)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-800 leading-relaxed whitespace-pre-wrap">
+                    {selectedProjectRequest.adminResponse}
+                  </p>
+                </div>
+              )}
+
+              {selectedProjectRequest.adminComments && selectedProjectRequest.adminComments.length > 0 && (
+                <div className="space-y-2">
+                  <span className="text-2xs font-bold uppercase tracking-wider text-slate-400 block">
+                    Progress Updates &amp; Comments
+                  </span>
+                  <div className="space-y-2">
+                    {selectedProjectRequest.adminComments.map((cmt) => (
+                      <div
+                        key={cmt.id}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/70"
+                      >
+                        <div className="flex items-center justify-between text-2xs text-slate-500 mb-0.5">
+                          <span className="font-semibold text-slate-800">{cmt.author}</span>
+                          <span className="tabular-nums">{formatDateTime(cmt.date)}</span>
+                        </div>
+                        <p className="text-slate-700">{cmt.text}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedProjectRequest(null)}
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
